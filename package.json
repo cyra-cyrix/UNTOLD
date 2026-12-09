@@ -1,0 +1,14 @@
+{
+  "name": "untold-brain",
+  "version": "0.1.0",
+  "private": true,
+  "description": "UNTOLD BRAIN v0.1 — AI-powered human storytelling research for UNTOLD PEOPLE, Kochi.",
+  "scripts": {
+    "install:all": "npm install --prefix server && npm install --prefix web",
+    "build": "npm run build --prefix web",
+    "start": "npm start --prefix server",
+    "dev:server": "npm run dev --prefix server",
+    "dev:web": "npm run dev --prefix web",
+    "cli": "npm run cli --prefix server --"
+  }
+}
