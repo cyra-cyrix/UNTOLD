@@ -13,7 +13,8 @@ import { closeBrowser } from './pdf/render.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 app.disable('x-powered-by');
-app.set('trust proxy', true);
+// Trust one reverse-proxy hop by default (container hosts); set UNTOLD_TRUST_PROXY=0 when exposed directly.
+app.set('trust proxy', Number(process.env.UNTOLD_TRUST_PROXY ?? 1));
 app.use(express.json({ limit: '200kb' }));
 
 // --- minimal security headers ---
