@@ -209,3 +209,34 @@ export async function wikipediaLeadImage(title) {
     return { image_url: p.original.source, page_url: p.fullurl, title: p.title };
   } catch { return null; }
 }
+
+/**
+ * Find photographs of a named person on a public page with explicit provenance:
+ * an <img> whose alt text, title or adjacent <figcaption> names the person, or (lower confidence) the page's og:image
+ * when the page title names the person. Returns up to 2 candidates.
+ */
+export async function extractPersonImagesFromPage(pageUrl, personName) {
+  const url = normaliseUrl(pageUrl);
+  if (!url || !personName) return [];
+  const page = await fetchWithLimit(url, { accept: 'text/html,*/*', maxBytes: MAX_HTML_BYTES });
+  if (!page.ok) return [];
+  const $ = cheerio.load(page.buffer.toString('utf8'));
+  const base = page.finalUrl;
+  const name = personName.toLowerCase();
+  const parts = name.split(/\s+/).filter((p) => p.length > 2);
+  const mentions = (t) => { t = (t || '').toLowerCase(); return t.includes(name) || (parts.length > 1 && parts.every((p) => t.includes(p))); };
+  const out = [];
+  const push = (src, why, confidence) => { const a = abs(base, src); if (a && !/\.svg(\?|$)/i.test(a) && !out.some((o) => o.image_url === a)) out.push({ image_url: a, page_url: base, why, confidence }); };
+  $('img').each((_, el) => {
+    const src = $(el).attr('src') || $(el).attr('data-src') || $(el).attr('data-lazy-src') || '';
+    if (!src || src.startsWith('data:')) return;
+    const alt = $(el).attr('alt') || '', title = $(el).attr('title') || '';
+    const cap = $(el).closest('figure').find('figcaption').text() || $(el).parent().next('figcaption, .caption, .wp-caption-text').text();
+    if (mentions(alt) || mentions(title)) push(src, `Image alt/title text names "${personName}" on ${base}`, 'high');
+    else if (mentions(cap)) push(src, `Caption names "${personName}" on ${base}`, 'high');
+  });
+  const title = $('title').text() + ' ' + $('h1').first().text();
+  const og = $('meta[property="og:image"]').attr('content');
+  if (og && mentions(title) && out.length < 2) push(og, `Share image of a page titled "${title.trim().slice(0, 80)}"`, 'medium');
+  return out.slice(0, 2);
+}

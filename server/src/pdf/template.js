@@ -14,10 +14,13 @@ function safeHex(h, fallback) { return /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(h ||
 function sourceIndex(ctx) {
   const map = new Map();
   const list = [];
+  const canon = (u) => { try { const x = new URL(u); [...x.searchParams.keys()].forEach((k) => { if (/^utm_/i.test(k)) x.searchParams.delete(k); }); x.hash = ''; return x.toString().replace(/\/$/, ''); } catch { return u; } };
   const add = (url, title, publisher) => {
-    if (!url || map.has(url)) return;
-    map.set(url, list.length + 1);
-    list.push({ n: list.length + 1, url, title: title || '', publisher: publisher || '' });
+    if (!url) return;
+    const key = canon(url);
+    if (map.has(key)) { if (!map.has(url)) map.set(url, map.get(key)); return; }
+    map.set(key, list.length + 1); map.set(url, list.length + 1);
+    list.push({ n: list.length + 1, url: key, title: title || '', publisher: publisher || '' });
   };
   for (const s of ctx.research?.sources || []) add(s.url, s.title, s.publisher);
   for (const s of ctx.analysis?.sources || []) add(s.url, s.title, s.publisher);
@@ -73,20 +76,20 @@ export function buildHtml(ctx) {
   </div>
   <div class="cover-bottom">
     <div class="cover-credit">${portrait ? esc(portrait.credit) : 'Typographic edition — no verified portrait in the public record'}</div>
-    ${design.assets.logo ? `<div class="cover-logo"><img src="${design.assets.logo.dataUrl}" alt=""/></div>` : ''}
+    <div class="cover-folio">Edition ${esc(new Date().getFullYear())}</div>
   </div>
 </section>`;
 
   // ---------- PAGE 2: WHAT WE DISCOVERED ----------
-  const milestones = (r.timeline || []).slice(0, 7);
-  const digital = (r.digital_presence || []).slice(0, 5);
+  const milestones = (r.timeline || []).slice(0, 6);
+  const digital = (r.digital_presence || []).slice(0, 4);
   const keyFindings = (r.findings || []).filter((f) => f.classification === 'VERIFIED' || f.classification === 'REPORTED').slice(0, 6);
   const verified = (r.findings || []).filter((f) => f.classification === 'VERIFIED').length;
   const reported = (r.findings || []).filter((f) => f.classification === 'REPORTED').length;
   const discovered = `
 <section class="page">
   <div class="body">
-    ${kicker(1, 'What we discovered')}
+    <div class="head-row">${kicker(2, 'What we discovered')}${design.assets.logo ? `<img class="brand-logo" src="${design.assets.logo.dataUrl}" alt=""/>` : ''}</div>
     <h2 class="h-section">The public record of <em>${esc(p.full_name)}</em></h2>
     <div class="stats">
       <div><b>${Math.round((identity.confidence || 0) * 100)}%</b><span>identity confidence</span></div>
@@ -98,19 +101,19 @@ export function buildHtml(ctx) {
     <div class="cols-2">
       <div>
         <h3>Professional identity</h3>
-        <p class="lead">${esc(cut(r.professional_identity, 620))}</p>
+        <p class="lead">${esc(cut(r.professional_identity, 520))}</p>
         <h3>Company background</h3>
-        <p>${esc(cut(r.company_background, 820))}</p>
+        <p>${esc(cut(r.company_background, 640))}</p>
       </div>
       <div>
         <h3>Public milestones</h3>
-        <ul class="timeline">${milestones.map((m) => `<li><span class="when">${esc(m.when)}</span><span>${esc(cut(m.event, 140))} ${tag(m.classification)}${ref(m.source_urls)}</span></li>`).join('')}</ul>
+        <ul class="timeline">${milestones.map((m) => `<li><span class="when">${esc(m.when)}</span><span>${esc(cut(m.event, 110))} ${tag(m.classification)}${ref(m.source_urls)}</span></li>`).join('')}</ul>
         <h3>Digital identity</h3>
-        <ul class="plain">${digital.map((x) => `<li><b>${esc(x.platform)}</b> — ${esc(cut(x.observation, 150))} ${tag(x.classification)}</li>`).join('') || '<li class="muted">No publicly visible digital presence was identified.</li>'}</ul>
+        <ul class="plain">${digital.map((x) => `<li><b>${esc(x.platform)}</b> — ${esc(cut(x.observation, 120))} ${tag(x.classification)}</li>`).join('') || '<li class="muted">No publicly visible digital presence was identified.</li>'}</ul>
       </div>
     </div>
     <h3>Important research findings</h3>
-    <ol class="findings">${keyFindings.map((f) => `<li>${esc(cut(f.statement, 170))} ${tag(f.classification)}${ref(f.source_urls)}</li>`).join('')}</ol>
+    <ol class="findings">${keyFindings.map((f) => `<li>${esc(cut(f.statement, 140))} ${tag(f.classification)}${ref(f.source_urls)}</li>`).join('')}</ol>
     ${r.possible_confusions?.length ? `<p class="note"><b>Excluded as possible namesakes:</b> ${esc(cut(r.possible_confusions.join('; '), 220))}</p>` : ''}
     <p class="disclaimer">This edition is preliminary research compiled from publicly accessible information. It is not a verified biography. Classifications: VERIFIED = supported by reliable evidence; REPORTED = found in a public source, not independently corroborated; INTERPRETATION = strategic conclusion; CREATIVE IDEA = proposed editorial concept. Numbered references appear on page 08.</p>
   </div>
@@ -120,6 +123,7 @@ export function buildHtml(ctx) {
   // ---------- DIRECTION PAGES ----------
   const directionPages = (dir, startPage) => {
     const L = dir.label;
+    const scene = design.assets.company?.[L === 'A' ? 0 : 1] || null;
     const opener = `
 <section class="page direction">
   <div class="body">
@@ -140,6 +144,7 @@ export function buildHtml(ctx) {
         <p>${esc(cut(dir.why_interesting, 900))}</p>
       </div>
     </div>
+    ${scene ? `<figure class="scene"><img src="${scene.dataUrl}" alt=""/><figcaption>${esc(cut(scene.credit, 90))}</figcaption></figure>` : `<div class="explore"><h3>To explore in a personal interview</h3><ul class="plain small cols">${(dir.interview_explorations || []).slice(0, 4).map((q) => `<li>${esc(cut(q, 150))}</li>`).join('')}</ul></div>`}
   </div>
   ${folio(startPage, `Direction ${L} — ${cut(dir.editorial_title, 40)}`)}
 </section>`;
@@ -162,8 +167,7 @@ export function buildHtml(ctx) {
           <h3>Visual direction</h3>
           <p>${esc(cut(dir.visual_direction, 520))}</p>
         </div>
-        <h3>To explore in a personal interview</h3>
-        <ul class="plain small">${(dir.interview_explorations || []).slice(0, 4).map((q) => `<li>${esc(cut(q, 150))}</li>`).join('')}</ul>
+        ${scene ? `<h3>To explore in a personal interview</h3><ul class="plain small">${(dir.interview_explorations || []).slice(0, 3).map((q) => `<li>${esc(cut(q, 140))}</li>`).join('')}</ul>` : ''}
       </div>
     </div>
   </div>
@@ -281,6 +285,11 @@ export function buildHtml(ctx) {
         </ul>
       </div>
     </div>
+    <ol class="steps">
+      <li><b>01</b><span>A Deep Discovery conversation</span><em>Two to three hours with an UNTOLD PEOPLE storyteller, in person in Kochi or online.</em></li>
+      <li><b>02</b><span>Choosing the narrative</span><em>Direction A, B or a third one that only the conversation could reveal.</em></li>
+      <li><b>03</b><span>Telling it</span><em>Interviews, writing, photography and design, developed into a personal storytelling programme.</em></li>
+    </ol>
     <div class="invite-cta">
       <div class="cta-title">Continue the journey with UNTOLD PEOPLE</div>
       <p>We invite ${esc(p.full_name.split(' ')[0])} to a Deep Discovery conversation in Kochi, where the questions on the previous page become the beginning of the story only you can tell.</p>
@@ -394,6 +403,21 @@ ol.questions li::before{content:counter(q,decimal-leading-zero);position:absolut
 .invite-cta{margin-top:auto;border-top:.6pt solid var(--ink);padding-top:4mm}
 .cta-title{font-family:var(--display);font-size:1.9em;line-height:1.1;margin-bottom:2mm;color:var(--primary)}
 .invite-foot{margin-top:5mm;font-size:.7em;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+/* additions */
+.head-row{display:flex;justify-content:space-between;align-items:flex-start}
+.brand-logo{height:8mm;max-width:38mm;object-fit:contain;margin-top:-1mm}
+figure.scene{margin:auto 0 0;padding-top:4mm}
+figure.scene img{width:100%;height:62mm;object-fit:cover;display:block;filter:saturate(.9)}
+figure.scene figcaption{font-size:.66em;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin-top:1.5mm}
+.explore{margin-top:auto;padding-top:4mm}
+ul.plain.cols{columns:2;column-gap:8mm}
+ul.plain.cols li{break-inside:avoid}
+ol.steps{list-style:none;margin:2mm 0 0;padding:0;display:grid;grid-template-columns:repeat(3,1fr);gap:6mm}
+ol.steps li{border-top:.6pt solid var(--ink);padding-top:2.5mm}
+ol.steps b{display:block;font-family:var(--display);font-size:1.6em;color:var(--accent);font-weight:400}
+ol.steps span{display:block;font-weight:600;margin:1mm 0}
+ol.steps em{display:block;font-style:normal;font-size:.86em;color:var(--muted)}
+.cover-folio{font-size:.66em;letter-spacing:.14em;text-transform:uppercase;opacity:.6}
 /* cover */
 .cover{background:var(--ink);color:var(--paper);padding:14mm 15mm;display:flex;flex-direction:column;justify-content:space-between}
 .cover .wordmark{color:var(--paper)}

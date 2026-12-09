@@ -4,7 +4,7 @@
 // 3) Produce a personalised editorial design specification.
 import { askJSON, obj, str, arr, en, bool, num } from '../llm.js';
 import { config } from '../config.js';
-import { inspectWebsite, fetchImageAsDataUrl, wikipediaLeadImage } from '../brand.js';
+import { inspectWebsite, fetchImageAsDataUrl, wikipediaLeadImage, extractPersonImagesFromPage } from '../brand.js';
 import { identityBrief } from './common.js';
 
 export const DISPLAY_FONTS = ['Fraunces', 'Cormorant Garamond'];
@@ -59,8 +59,17 @@ export async function gatherBrandMaterial(ctx, onEvent) {
 
   // Photograph candidates with provenance: researcher list (high/medium confidence with a direct URL) + Wikipedia exact title.
   const candidates = [];
+  let pagesInspected = 0;
   for (const p of ctx.research?.photo_candidates || []) {
-    if (p.image_url && p.depicts_person_confidence !== 'low') candidates.push({ image_url: p.image_url, page_url: p.page_url, provenance: p.why, confidence: p.depicts_person_confidence, source: 'research' });
+    if (p.depicts_person_confidence === 'low') continue;
+    if (p.image_url) { candidates.push({ image_url: p.image_url, page_url: p.page_url, provenance: p.why, confidence: p.depicts_person_confidence, source: 'research' }); continue; }
+    // The researcher saw a photograph on a page but no direct URL: look for an image the page itself ties to the name.
+    if (p.page_url && p.depicts_person_confidence === 'high' && pagesInspected < 4) {
+      pagesInspected += 1;
+      const found = await extractPersonImagesFromPage(p.page_url, identity.full_name);
+      for (const f of found) candidates.push({ image_url: f.image_url, page_url: f.page_url, provenance: `${p.why} — ${f.why}`, confidence: f.confidence, source: 'research' });
+      if (!found.length) onEvent?.({ type: 'brand', message: `No photograph with a name caption could be confirmed on ${safeHost(p.page_url)}` });
+    }
   }
   const wiki = await wikipediaLeadImage(identity.full_name);
   if (wiki && !candidates.some((c) => c.image_url === wiki.image_url)) candidates.push({ image_url: wiki.image_url, page_url: wiki.page_url, provenance: `Lead image of the Wikipedia article titled "${wiki.title}"`, confidence: wiki.title.toLowerCase() === (identity.full_name || '').toLowerCase() ? 'high' : 'medium', source: 'wikipedia' });
