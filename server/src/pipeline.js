@@ -31,7 +31,11 @@ const stageRunners = {
     if (identity.status !== 'confident' || identity.confidence < IDENTITY_MIN_CONFIDENCE) {
       job.status = 'needs_input';
       job.needsInput = {
-        reason: identity.status === 'insufficient' ? 'Not enough information to identify a specific person.' : `Identity confidence is too low to research safely (${Math.round(identity.confidence * 100)}%).`,
+        reason: identity.status === 'insufficient'
+          ? 'Not enough information to identify a specific person.'
+          : identity.status === 'ambiguous'
+            ? 'Several different people could match this request.'
+            : `Identity confidence is too low to research safely (${Math.round(identity.confidence * 100)}%).`,
         explanation: identity.reasoning,
         candidates: identity.candidates || [],
         questions: identity.questions_for_user?.length ? identity.questions_for_user : ['Which company or organisation is this person associated with?', 'Which city are they based in?', 'A link to their company website or a public profile.'],
