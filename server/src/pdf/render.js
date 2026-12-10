@@ -5,6 +5,7 @@ import { chromium } from 'playwright-core';
 import fsSync from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { config } from '../config.js';
+import { FONT_FILES } from './fonts-data.js';
 
 const fileUrl = (p) => 'file://' + p;
 
@@ -24,12 +25,12 @@ let fontCssCache = null;
 /** @font-face CSS for the three bundled families (variable Fraunces & Instrument Sans, static Cormorant Garamond). */
 export function fontFaceCss() {
   if (fontCssCache !== null) return fontCssCache;
+  // Fonts come from the generated module (always bundled); the assets directory is only a fallback for edited fonts.
   const dir = findAssetsDir();
-  if (!dir) { console.warn('[pdf] font assets not found; falling back to system fonts'); return (fontCssCache = ''); }
   const face = (family, file, style, weight) => {
-    const p = path.join(dir, 'fonts', file);
-    if (!fsSync.existsSync(p)) return '';
-    const b64 = fsSync.readFileSync(p).toString('base64');
+    let b64 = FONT_FILES[file] || '';
+    if (!b64 && dir) { const p = path.join(dir, 'fonts', file); if (fsSync.existsSync(p)) b64 = fsSync.readFileSync(p).toString('base64'); }
+    if (!b64) { console.warn(`[pdf] font ${file} missing; the system fallback will be used`); return ''; }
     return `@font-face{font-family:'${family}';font-style:${style};font-weight:${weight};src:url(data:font/woff2;base64,${b64}) format('woff2');}\n`;
   };
   let css = '';
