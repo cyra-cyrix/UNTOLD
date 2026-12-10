@@ -1,0 +1,7 @@
+# UNTOLD BRAIN on Netlify: static PWA from web/dist + a long-lived Netlify Server for the research API.
+[build]
+  command = "npm run build:netlify"
+  publish = "web/dist"
+
+[build.environment]
+  NODE_VERSION = "24"

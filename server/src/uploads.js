@@ -1,8 +1,7 @@
 // Turns uploaded files into temporary, in-memory inputs. Images become data URLs (for the design stage);
 // text/PDF documents become extracted text (for the research stages). Nothing is written to disk.
-import { createRequire } from 'node:module';
-const require = createRequire(import.meta.url);
-const pdfParse = require('pdf-parse');
+// pdf-parse's package entry runs a debug block when imported from ESM; import the library file directly.
+import pdfParse from 'pdf-parse/lib/pdf-parse.js';
 
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml', 'image/gif']);
 const TEXT_TYPES = new Set(['text/plain', 'text/markdown', 'text/csv', 'application/json']);

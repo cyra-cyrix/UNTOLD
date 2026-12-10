@@ -18,12 +18,15 @@
     "@fontsource-variable/fraunces": "^5.3.1",
     "@fontsource-variable/instrument-sans": "^5.3.1",
     "@fontsource/cormorant-garamond": "^5.3.1",
+    "@netlify/server": "^0.1.6",
+    "@sparticuz/chromium": "^158.0.1",
     "cheerio": "^1.2.0",
     "express": "^5.3.0",
     "multer": "^2.5.0",
     "openai": "^7.71.0",
     "pdf-parse": "^1.1.1",
     "playwright": "^1.63.0",
+    "playwright-core": "^1.63.0",
     "undici": "^8.14.1"
   }
 }

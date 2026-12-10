@@ -14,7 +14,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 app.disable('x-powered-by');
 // Trust one reverse-proxy hop by default (container hosts); set UNTOLD_TRUST_PROXY=0 when exposed directly.
-app.set('trust proxy', Number(process.env.UNTOLD_TRUST_PROXY ?? 1));
+const trustProxy = process.env.UNTOLD_TRUST_PROXY ?? '1';
+app.set('trust proxy', trustProxy === 'true' ? true : Number(trustProxy));
 app.use(express.json({ limit: '200kb' }));
 
 // --- minimal security headers ---
@@ -44,6 +45,11 @@ function requireAccess(req, res, next) {
   res.status(401).json({ error: 'Access code required.' });
 }
 
+/** Hosts that stop idle instances (Netlify Server) register a waitUntil hook via globalThis.__untoldKeepAlive. */
+function keepAlive(promise) {
+  try { globalThis.__untoldKeepAlive?.(promise); } catch (e) { console.warn('[keepAlive]', e.message); }
+}
+
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: config.uploadMaxBytes, files: config.uploadMaxFiles } });
 
 app.get('/api/health', (req, res) => {
@@ -61,7 +67,7 @@ app.post('/api/jobs', requireAccess, upload.array('files', config.uploadMaxFiles
     const uploads = await prepareUploads(req.files || []);
     const job = createJob({ raw, region: config.defaultRegion, uploads });
     console.log(`[job ${job.id}] created (${raw.length} chars, ${uploads.length} files)`); // no content logged
-    runPipeline(job).catch((e) => console.error(`[job ${job.id}] pipeline crashed`, e));
+    keepAlive(runPipeline(job).catch((e) => console.error(`[job ${job.id}] pipeline crashed`, e)));
     res.status(202).json(publicView(job));
   } catch (e) {
     res.status(500).json({ error: e.message });
@@ -80,7 +86,7 @@ app.post('/api/jobs/:id/retry', requireAccess, (req, res) => {
   if (job.status !== 'failed') return res.status(409).json({ error: 'Only failed jobs can be retried.' });
   if (runningCount() >= config.rateLimit.maxConcurrentJobs) return res.status(503).json({ error: 'Busy; retry in a few minutes.' });
   prepareRetry(job);
-  runPipeline(job).catch((e) => console.error(`[job ${job.id}] pipeline crashed`, e));
+  keepAlive(runPipeline(job).catch((e) => console.error(`[job ${job.id}] pipeline crashed`, e)));
   res.status(202).json(publicView(job));
 });
 

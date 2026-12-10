@@ -2,37 +2,75 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { chromium } from 'playwright';
+import { chromium } from 'playwright-core';
+import fsSync from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { config } from '../config.js';
 
 const require = createRequire(import.meta.url);
-
-function fontDir(pkg) {
-  return path.join(path.dirname(require.resolve(`${pkg}/package.json`)), 'files');
-}
 const fileUrl = (p) => 'file://' + p;
 
+// ---- fonts: bundled in server/assets/fonts, embedded as data URLs so rendering never touches the network ----
+function findAssetsDir() {
+  const candidates = [
+    process.env.UNTOLD_ASSETS_DIR,
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../assets'),
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../server/assets'), // bundled entry (Netlify Server)
+    path.resolve(process.cwd(), 'server/assets'),
+    path.resolve(process.cwd(), 'assets'),
+  ].filter(Boolean);
+  for (const c of candidates) if (fsSync.existsSync(path.join(c, 'fonts'))) return c;
+  return null;
+}
+let fontCssCache = null;
 /** @font-face CSS for the three bundled families (variable Fraunces & Instrument Sans, static Cormorant Garamond). */
 export function fontFaceCss() {
-  const fr = fontDir('@fontsource-variable/fraunces');
-  const is = fontDir('@fontsource-variable/instrument-sans');
-  const cg = fontDir('@fontsource/cormorant-garamond');
-  let css = `
-@font-face{font-family:'Fraunces';font-style:normal;font-weight:100 900;src:url(${fileUrl(path.join(fr, 'fraunces-latin-wght-normal.woff2'))}) format('woff2');}
-@font-face{font-family:'Fraunces';font-style:italic;font-weight:100 900;src:url(${fileUrl(path.join(fr, 'fraunces-latin-wght-italic.woff2'))}) format('woff2');}
-@font-face{font-family:'Instrument Sans';font-style:normal;font-weight:400 700;src:url(${fileUrl(path.join(is, 'instrument-sans-latin-wght-normal.woff2'))}) format('woff2');}
-@font-face{font-family:'Instrument Sans';font-style:italic;font-weight:400 700;src:url(${fileUrl(path.join(is, 'instrument-sans-latin-wght-italic.woff2'))}) format('woff2');}
-`;
-  for (const w of [400, 500, 600, 700]) for (const st of ['normal', 'italic']) {
-    css += `@font-face{font-family:'Cormorant Garamond';font-style:${st};font-weight:${w};src:url(${fileUrl(path.join(cg, `cormorant-garamond-latin-${w}-${st}.woff2`))}) format('woff2');}\n`;
+  if (fontCssCache !== null) return fontCssCache;
+  const dir = findAssetsDir();
+  if (!dir) { console.warn('[pdf] font assets not found; falling back to system fonts'); return (fontCssCache = ''); }
+  const face = (family, file, style, weight) => {
+    const p = path.join(dir, 'fonts', file);
+    if (!fsSync.existsSync(p)) return '';
+    const b64 = fsSync.readFileSync(p).toString('base64');
+    return `@font-face{font-family:'${family}';font-style:${style};font-weight:${weight};src:url(data:font/woff2;base64,${b64}) format('woff2');}\n`;
+  };
+  let css = '';
+  css += face('Fraunces', 'fraunces-latin-wght-normal.woff2', 'normal', '100 900');
+  css += face('Fraunces', 'fraunces-latin-wght-italic.woff2', 'italic', '100 900');
+  css += face('Instrument Sans', 'instrument-sans-latin-wght-normal.woff2', 'normal', '400 700');
+  css += face('Instrument Sans', 'instrument-sans-latin-wght-italic.woff2', 'italic', '400 700');
+  for (const w of [400, 500, 600, 700]) for (const st of ['normal', 'italic']) css += face('Cormorant Garamond', `cormorant-garamond-latin-${w}-${st}.woff2`, st, String(w));
+  return (fontCssCache = css);
+}
+
+// ---- Chromium: CHROMIUM_PATH, else Playwright's own install, else a Lambda-style build (@sparticuz/chromium) ----
+async function resolveChromium() {
+  if (config.chromiumPath) return { executablePath: config.chromiumPath, args: [] };
+  try {
+    const p = chromium.executablePath();
+    if (p && fsSync.existsSync(p)) return { executablePath: p, args: [] };
+  } catch { /* no Playwright-managed browser */ }
+  try {
+    const mod = await import('@sparticuz/chromium');
+    const sparticuz = mod.default || mod;
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const binDir = [
+      path.resolve(here, '../../node_modules/@sparticuz/chromium/bin'),
+      path.resolve(here, '../../server/node_modules/@sparticuz/chromium/bin'), // bundled entry (Netlify Server)
+      path.resolve(process.cwd(), 'server/node_modules/@sparticuz/chromium/bin'),
+      path.resolve(process.cwd(), 'node_modules/@sparticuz/chromium/bin'),
+    ].find((d) => fsSync.existsSync(path.join(d, 'chromium.br')));
+    const executablePath = await sparticuz.executablePath(process.env.CHROMIUM_PACK_URL || binDir || undefined);
+    return { executablePath, args: sparticuz.args };
+  } catch (e) {
+    throw new Error(`No Chromium available for PDF rendering (${e.message}). Set CHROMIUM_PATH or run "npx playwright install chromium".`);
   }
-  return css;
 }
 
 let browserPromise = null;
 async function getBrowser() {
   if (!browserPromise) {
-    browserPromise = chromium.launch({ executablePath: config.chromiumPath || undefined, args: ['--no-sandbox', '--font-render-hinting=none'] }).then((b) => {
+    browserPromise = resolveChromium().then(({ executablePath, args }) => chromium.launch({ executablePath, args: [...args, '--no-sandbox', '--font-render-hinting=none'] })).then((b) => {
       b.on('disconnected', () => { browserPromise = null; });
       return b;
     });
