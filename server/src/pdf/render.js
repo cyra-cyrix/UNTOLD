@@ -1,13 +1,11 @@
 // HTML → PDF with headless Chromium (Playwright). Fonts are embedded from the bundled @fontsource packages.
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { chromium } from 'playwright-core';
 import fsSync from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { config } from '../config.js';
 
-const require = createRequire(import.meta.url);
 const fileUrl = (p) => 'file://' + p;
 
 // ---- fonts: bundled in server/assets/fonts, embedded as data URLs so rendering never touches the network ----

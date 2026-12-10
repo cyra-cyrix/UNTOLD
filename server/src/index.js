@@ -10,7 +10,7 @@ import { runPipeline, prepareRetry } from './pipeline.js';
 import { prepareUploads } from './uploads.js';
 import { closeBrowser } from './pdf/render.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const serverDir = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 app.disable('x-powered-by');
 // Trust one reverse-proxy hop by default (container hosts); set UNTOLD_TRUST_PROXY=0 when exposed directly.
@@ -107,7 +107,7 @@ app.use((err, req, res, next) => {
 });
 
 // --- static frontend (built PWA) ---
-const dist = path.resolve(__dirname, '../../web/dist');
+const dist = path.resolve(serverDir, '../../web/dist');
 if (fs.existsSync(dist)) {
   app.use(express.static(dist, { index: 'index.html', maxAge: '1h', setHeaders: (res, p) => { if (p.endsWith('sw.js') || p.endsWith('index.html')) res.setHeader('Cache-Control', 'no-cache'); } }));
   app.get(/^\/(?!api\/).*/, (req, res) => res.sendFile(path.join(dist, 'index.html')));
