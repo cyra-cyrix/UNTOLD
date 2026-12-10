@@ -114,3 +114,29 @@ export async function renderPdf(html, outPath) {
 export async function closeBrowser() {
   if (browserPromise) { const b = await browserPromise; await b.close().catch(() => {}); browserPromise = null; }
 }
+
+/**
+ * Downscale an image data URL (max side `maxDim`) to a JPEG data URL using headless Chromium's canvas.
+ * Used before vision calls so requests stay small. Returns the original on failure.
+ */
+export async function shrinkDataUrl(dataUrl, maxDim = 640, quality = 0.8) {
+  if (!dataUrl || dataUrl.length < 60_000) return dataUrl; // already small
+  try {
+    const browser = await getBrowser();
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    try {
+      await page.setContent('<html><body></body></html>');
+      const out = await page.evaluate(async ({ src, maxDim, quality }) => {
+        const img = new Image();
+        await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = src; });
+        const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+        const w = Math.max(1, Math.round((img.naturalWidth || 1) * scale)), h = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+        const c = document.createElement('canvas'); c.width = w; c.height = h;
+        const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h); ctx.drawImage(img, 0, 0, w, h);
+        return c.toDataURL('image/jpeg', quality);
+      }, { src: dataUrl, maxDim, quality });
+      return out && out.startsWith('data:image/jpeg') ? out : dataUrl;
+    } finally { await context.close(); }
+  } catch { return dataUrl; }
+}

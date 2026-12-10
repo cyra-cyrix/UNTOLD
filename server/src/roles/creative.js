@@ -6,6 +6,7 @@ import { askJSON, obj, str, arr, en, bool, num } from '../llm.js';
 import { config } from '../config.js';
 import { inspectWebsite, fetchImageAsDataUrl, wikipediaLeadImage, extractPersonImagesFromPage } from '../brand.js';
 import { identityBrief } from './common.js';
+import { shrinkDataUrl } from '../pdf/render.js';
 
 export const DISPLAY_FONTS = ['Fraunces', 'Cormorant Garamond'];
 export const TEXT_FONTS = ['Instrument Sans', 'Cormorant Garamond'];
@@ -90,17 +91,35 @@ function safeHost(u) { try { return new URL(u).host; } catch { return 'unknown h
 export async function describeImages(material, onEvent) {
   const all = [...material.uploads.map((u) => ({ ...u, origin: 'upload' })), ...material.photo_candidates.map((p) => ({ ...p, origin: p.source })), ...(material.website?.logo_candidates || []).map((l) => ({ ...l, origin: 'website_logo' }))];
   if (!all.length) return [];
-  const list = all.slice(0, 10);
-  const { data } = await askJSON({
+  const list = all.slice(0, 8);
+  // Small previews keep the vision request well under gateway/body limits (the originals are kept for the PDF).
+  const previews = [];
+  for (const x of list) previews.push(await shrinkDataUrl(x.dataUrl, 640, 0.8));
+  const ask = (idx) => askJSON({
     name: 'image_descriptions',
     schema: imageSchema,
     instructions: 'You describe images neutrally for a design team. For each attached image (in order, index starting at 0) say what kind of image it is, how many people are visible, visual quality and dominant colours. Never attempt to identify or name anyone. Output one entry per image.',
-    input: `Describe the ${list.length} attached images. Origins in order: ${list.map((x, i) => `${i}: ${x.origin}`).join(', ')}.`,
-    images: list.map((x) => x.dataUrl),
+    input: `Describe the ${idx.length} attached images. Origins in order: ${idx.map((i, k) => `${k}: ${list[i].origin}`).join(', ')}.`,
+    images: idx.map((i) => previews[i]),
     model: config.fastModel,
     onEvent,
   });
-  return list.map((x, i) => ({ ...x, vision: data.images.find((d) => d.index === i) || null, dataUrl: x.dataUrl }));
+  const vision = new Array(list.length).fill(null);
+  // Batches of 4; if a batch is rejected (payload too large for the provider/gateway), retry one image at a time, then give up on that image.
+  const idxs = list.map((_, i) => i);
+  for (let b = 0; b < idxs.length; b += 4) {
+    const batch = idxs.slice(b, b + 4);
+    try {
+      const { data } = await ask(batch);
+      batch.forEach((i, k) => { vision[i] = data.images.find((d) => d.index === k) || null; });
+    } catch (e) {
+      onEvent?.({ type: 'brand', message: `Vision batch rejected (${String(e.message).slice(0, 80)}); retrying images singly` });
+      for (const i of batch) {
+        try { const { data } = await ask([i]); vision[i] = data.images[0] || null; } catch (e2) { onEvent?.({ type: 'brand', message: `Image ${i} could not be described; it will not be used as a portrait` }); }
+      }
+    }
+  }
+  return list.map((x, i) => ({ ...x, vision: vision[i], dataUrl: x.dataUrl }));
 }
 
 export async function designSpecification(ctx, material, described, onEvent) {
