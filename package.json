@@ -2,7 +2,7 @@
   "name": "untold-brain",
   "version": "0.1.0",
   "private": true,
-  "description": "UNTOLD BRAIN v0.1 — AI-powered human storytelling research for UNTOLD PEOPLE, Kochi.",
+  "description": "UNTOLD BRAIN v0.1 \u2014 AI-powered human storytelling research for UNTOLD PEOPLE, Kochi.",
   "scripts": {
     "install:all": "npm install --prefix server && npm install --prefix web",
     "build": "npm run build --prefix web",
@@ -10,6 +10,21 @@
     "dev:server": "npm run dev --prefix server",
     "dev:web": "npm run dev --prefix web",
     "cli": "npm run cli --prefix server --",
-    "build:netlify": "npm ci --prefix server --omit=dev && npm ci --prefix web && npm run build --prefix web"
+    "build:netlify": "npm ci --prefix web && npm run build --prefix web"
+  },
+  "dependencies": {
+    "@netlify/server": "^0.1.6",
+    "@sparticuz/chromium": "^158.0.1",
+    "cheerio": "^1.2.0",
+    "express": "^5.3.0",
+    "multer": "^2.5.0",
+    "openai": "^7.71.0",
+    "pdf-parse": "^1.1.1",
+    "playwright": "^1.63.0",
+    "playwright-core": "^1.63.0",
+    "undici": "^8.14.1"
+  },
+  "engines": {
+    "node": ">=22"
   }
 }

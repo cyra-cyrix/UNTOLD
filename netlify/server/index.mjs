@@ -11,5 +11,5 @@ await import('../../server/src/index.js');
 
 export const config = {
   path: '/api/*',
-  includedFiles: ['../../server/assets/**', '../../server/node_modules/@sparticuz/chromium/bin/**'],
+  includedFiles: ['../../server/assets/**', '../../node_modules/@sparticuz/chromium/bin/**'],
 };
