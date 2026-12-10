@@ -7,7 +7,7 @@ const FETCH_TIMEOUT_MS = 15000;
 const MAX_HTML_BYTES = 2 * 1024 * 1024;
 const MAX_CSS_BYTES = 600 * 1024;
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
-const UA = 'Mozilla/5.0 (compatible; UNTOLD-BRAIN/0.1; research tool; +https://untoldpeople.in)';
+const UA = 'UNTOLD-BRAIN/0.1 (internal research tool for UNTOLD PEOPLE, Kochi)';
 
 async function fetchWithLimit(url, { accept, maxBytes, timeout = FETCH_TIMEOUT_MS } = {}) {
   const controller = new AbortController();
@@ -199,14 +199,16 @@ export async function inspectWebsite(websiteUrl, onEvent) {
 /** Wikipedia (CC-licensed) lead image for an exact-title article, if any. Only used when the title matches the person. */
 export async function wikipediaLeadImage(title) {
   if (!title) return null;
-  const api = `https://en.wikipedia.org/w/api.php?action=query&prop=pageimages|info&piprop=original&inprop=url&format=json&redirects=1&titles=${encodeURIComponent(title)}`;
+  // Wikimedia asks automated clients to use standard thumbnail sizes rather than originals.
+  const api = `https://en.wikipedia.org/w/api.php?action=query&prop=pageimages|info&piprop=thumbnail&pithumbsize=1280&inprop=url&format=json&redirects=1&titles=${encodeURIComponent(title)}`;
   const r = await fetchWithLimit(api, { accept: 'application/json', maxBytes: 200 * 1024 });
   if (!r.ok) return null;
   try {
     const pages = JSON.parse(r.buffer.toString('utf8')).query.pages;
     const p = Object.values(pages)[0];
-    if (!p || p.missing !== undefined || !p.original?.source) return null;
-    return { image_url: p.original.source, page_url: p.fullurl, title: p.title };
+    if (!p || p.missing !== undefined || !p.thumbnail?.source) return null;
+    const src = p.thumbnail.source.split('?')[0];
+    return { image_url: src, page_url: p.fullurl, title: p.title };
   } catch { return null; }
 }
 
