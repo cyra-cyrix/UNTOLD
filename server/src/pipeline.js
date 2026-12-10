@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { STAGES, addEvent, jobDir } from './jobs.js';
 import { config } from './config.js';
+import { withLLMContext } from './llm.js';
 import { resolveIdentity } from './roles/identity.js';
 import { investigate } from './roles/researcher.js';
 import { analyseBusiness } from './roles/analyst.js';
@@ -18,7 +19,7 @@ function setStage(job, key, state, note = '') {
   const s = job.stages[key];
   s.state = state;
   s.note = note;
-  if (state === 'running') { s.startedAt = Date.now(); job.currentStage = key; }
+  if (state === 'running') { if (!s.startedAt || !s.llm) s.startedAt = Date.now(); job.currentStage = key; } // a resumed stage keeps its start time
   if (state === 'done' || state === 'failed' || state === 'skipped') s.endedAt = Date.now();
   job.updatedAt = Date.now();
 }
@@ -98,8 +99,15 @@ const stageRunners = {
       await fs.writeFile(path.join(dir, 'ctx.json'), JSON.stringify(rest, null, 2));
     }
     const { pages, bytes } = await renderPdf(html, pdfPath);
+    // Relay mode (Vercel): nothing is kept on the server; the PDF travels back to the browser in the response.
+    let pdfBase64 = null;
+    if (job.relay) {
+      pdfBase64 = (await fs.readFile(pdfPath)).toString('base64');
+      await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
     job.result = {
-      pdfPath,
+      pdfPath: job.relay ? null : pdfPath,
+      pdfBase64,
       filename,
       pages,
       bytes,
@@ -120,30 +128,70 @@ const stageRunners = {
   },
 };
 
+/** The first stage that still has to run, or null when every stage is done. */
+export function nextStage(job) {
+  return STAGES.find(({ key }) => job.stages[key].state !== 'done')?.key || null;
+}
+
+/**
+ * Run exactly one stage. Resolves to 'continue' | 'stop' (needs_input) | 'failed'.
+ * Errors are recorded on the job (status, error, events) rather than thrown.
+ */
+export async function runStage(job, key, onEvent) {
+  setStage(job, key, 'running');
+  const s = job.stages[key];
+  try {
+    let cont;
+    if (job.relay && config.stageBudgetMs) {
+      // Relay hosts: LLM calls run in OpenAI background mode and may be suspended/resumed across requests.
+      s.llm = s.llm && typeof s.llm === 'object' ? s.llm : { pending: {}, completed: {} };
+      s.llm.pending ||= {}; s.llm.completed ||= {}; s.llm.startedAt ||= {};
+      const deadline = Date.now() + config.stageBudgetMs - 30_000;
+      cont = await withLLMContext({ pending: s.llm.pending, completed: s.llm.completed, startedAt: s.llm.startedAt, deadline }, () => stageRunners[key](job, onEvent));
+    } else {
+      cont = await stageRunners[key](job, onEvent);
+    }
+    delete s.llm;
+    return cont ? 'continue' : 'stop';
+  } catch (err) {
+    if (err?.pending) {
+      // Not a failure: the step's time is up while the AI service is still working. The next request resumes.
+      s.state = 'pending';
+      s.note = 'Still working — the AI service is taking longer than one request allows; continuing in the next step.';
+      job.status = 'running';
+      onEvent({ type: 'info', message: `“${key}” continues in the next step (the AI task is still running).` });
+      return 'pending';
+    }
+    delete s.llm;
+    setStage(job, key, 'failed', err.message);
+    job.status = 'failed';
+    job.error = { stage: key, message: sanitiseError(err) };
+    addEvent(job, { type: 'error', message: `Stage “${key}” failed: ${sanitiseError(err)}` });
+    console.error(`[job ${job.id}] stage ${key} failed:`, err.message);
+    return 'failed';
+  }
+}
+
+/** Mark a job finished once every stage is done. */
+export function finishIfComplete(job) {
+  if (nextStage(job)) return false;
+  job.status = 'done';
+  job.currentStage = null;
+  addEvent(job, { type: 'info', message: 'Edition ready for download.' });
+  return true;
+}
+
 /** Run the pipeline from the first stage that is not done. Safe to call again after a failure (retry). */
 export async function runPipeline(job) {
   job.status = 'running';
   job.error = null;
   job.needsInput = null;
   const onEvent = (e) => addEvent(job, e);
-  for (const { key } of STAGES) {
-    if (job.stages[key].state === 'done') continue;
-    setStage(job, key, 'running');
-    try {
-      const cont = await stageRunners[key](job, onEvent);
-      if (!cont) return; // needs_input
-    } catch (err) {
-      setStage(job, key, 'failed', err.message);
-      job.status = 'failed';
-      job.error = { stage: key, message: sanitiseError(err) };
-      addEvent(job, { type: 'error', message: `Stage “${key}” failed: ${sanitiseError(err)}` });
-      console.error(`[job ${job.id}] stage ${key} failed:`, err.message);
-      return;
-    }
+  for (let key = nextStage(job); key; key = nextStage(job)) {
+    const outcome = await runStage(job, key, onEvent);
+    if (outcome !== 'continue') return;
   }
-  job.status = 'done';
-  job.currentStage = null;
-  addEvent(job, { type: 'info', message: 'Edition ready for download.' });
+  finishIfComplete(job);
 }
 
 /** Retry resets the failed stage to pending and resumes with the preserved input/context. */
@@ -151,7 +199,7 @@ export function prepareRetry(job) {
   for (const { key } of STAGES) if (job.stages[key].state === 'failed') job.stages[key] = { state: 'pending', startedAt: null, endedAt: null, note: '' };
 }
 
-function sanitiseError(err) {
+export function sanitiseError(err) {
   const msg = String(err?.message || err);
   if (/401|invalid_api_key|Incorrect API key/i.test(msg)) return 'The AI service rejected the server credentials. Check OPENAI_API_KEY.';
   if (/429|rate limit/i.test(msg)) return 'The AI service is rate-limiting requests. Please retry in a minute.';

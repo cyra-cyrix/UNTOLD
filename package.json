@@ -10,7 +10,9 @@
     "dev:server": "npm run dev --prefix server",
     "dev:web": "npm run dev --prefix web",
     "cli": "npm run cli --prefix server --",
-    "build:netlify": "npm ci --prefix web && npm run build --prefix web"
+    "build:netlify": "npm run build:web",
+    "build:web": "npm ci --prefix web && npm run build --prefix web",
+    "build:vercel": "npm run build:web"
   },
   "dependencies": {
     "@netlify/server": "^0.1.6",

@@ -31,6 +31,70 @@ function fmtTime(ms) {
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
 }
 
+/** Large photographs are downscaled in the browser before upload (max 1600 px). Logos and small files are untouched. */
+async function shrinkImage(file, maxDim = 1600, quality = 0.85) {
+  if (!/^image\/(png|jpeg|webp)$/.test(file.type) || file.size < 1_200_000 || typeof createImageBitmap !== 'function') return file;
+  try {
+    const bmp = await createImageBitmap(file);
+    const scale = Math.min(1, maxDim / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(bmp.width * scale));
+    c.height = Math.max(1, Math.round(bmp.height * scale));
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    const type = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+    const blob = await new Promise((r) => c.toBlob(r, type, quality));
+    if (!blob || blob.size >= file.size) return file;
+    return new File([blob], file.name, { type, lastModified: file.lastModified });
+  } catch { return file; }
+}
+
+/**
+ * Relay mode: run ONE stage. The server streams NDJSON progress lines and ends with {type:'done', view, state}.
+ * Resolves to that final message; throws if the connection drops first (the caller may simply call again).
+ */
+async function relayStep(state, headers, onEvent) {
+  const res = await fetch('/api/relay/step', { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ state }) });
+  if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.error || `Request failed (${res.status})`); }
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  let done = null;
+  for (;;) {
+    const { value, done: eof } = await reader.read();
+    if (eof) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim();
+      buf = buf.slice(i + 1);
+      if (!line) continue;
+      let msg;
+      try { msg = JSON.parse(line); } catch { continue; }
+      if (msg.type === 'event') onEvent(msg.event);
+      else if (msg.type === 'done') done = msg;
+      else if (msg.type === 'error') throw new Error(msg.error);
+    }
+  }
+  if (!done) throw new Error('The connection dropped before this step finished. Retry to continue from the same step.');
+  return done;
+}
+
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(',')[1] || '');
+    r.onerror = () => reject(new Error(`Could not read ${file.name}`));
+    r.readAsDataURL(file);
+  });
+}
+
+function pdfObjectUrl(base64) {
+  const bin = atob(base64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+}
+
 export default function App() {
   const [health, setHealth] = useState(null);
   const [text, setText] = useState('');
@@ -42,18 +106,22 @@ export default function App() {
   const [now, setNow] = useState(Date.now());
   const pollRef = useRef(null);
   const resultRef = useRef(null);
+  const relayState = useRef(null); // relay mode: the opaque research state carried between steps
+  const relayBusy = useRef(false);
+  const pdfUrl = useRef(null);
+  const relay = health?.mode === 'relay';
 
   useEffect(() => { api('/api/health').then(setHealth).catch(() => setHealth({ ok: false })); }, []);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
 
   // Poll job status while it runs.
   useEffect(() => {
-    if (!job || !['queued', 'running'].includes(job.status)) return;
+    if (relay || !job || !['queued', 'running'].includes(job.status)) return;
     pollRef.current = setInterval(async () => {
       try { const j = await api(`/api/jobs/${job.id}`); setJob(j); } catch (e) { setError(e.message); clearInterval(pollRef.current); }
     }, 2500);
     return () => clearInterval(pollRef.current);
-  }, [job?.id, job?.status]);
+  }, [job?.id, job?.status, relay]);
 
   useEffect(() => { if (job?.status === 'done') resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, [job?.status]);
 
@@ -66,21 +134,76 @@ export default function App() {
     setSubmitting(true);
     try {
       if (accessCode) sessionStorage.setItem('untold-access', accessCode);
-      const fd = new FormData();
-      fd.append('text', text.trim());
-      for (const f of files) fd.append('files', f);
-      const j = await api('/api/jobs', { method: 'POST', body: fd, headers });
-      setJob(j);
+      const prepared = await Promise.all(files.map((f) => shrinkImage(f)));
+      if (relay) {
+        // JSON rather than multipart: serverless hosts may pre-read the body stream. Files ride along as base64.
+        const payload = { text: text.trim(), files: await Promise.all(prepared.map(async (f) => ({ name: f.name, type: f.type, size: f.size, dataBase64: await fileToBase64(f) }))) };
+        const { view, state } = await api('/api/relay/start', { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+        relayState.current = state;
+        setJob(view);
+        runRelay(true);
+      } else {
+        const fd = new FormData();
+        fd.append('text', text.trim());
+        for (const f of prepared) fd.append('files', f);
+        const j = await api('/api/jobs', { method: 'POST', body: fd, headers });
+        setJob(j);
+      }
     } catch (err) { setError(err.message); }
     finally { setSubmitting(false); }
   }
 
+  /** Relay mode driver: one request per stage until the edition is done, more input is needed, or a stage fails. */
+  async function runRelay(force = false) {
+    if (relayBusy.current) return;
+    relayBusy.current = true;
+    let networkRetries = 0;
+    try {
+      for (;;) {
+        const state = relayState.current;
+        if (!state) return;
+        if (!force && !['queued', 'running'].includes(state.status)) return;
+        force = false;
+        const nextKey = Object.keys(state.stages).find((k) => state.stages[k].state !== 'done');
+        setJob((v) => v && ({ ...v, status: 'running', error: null, needsInput: null, stages: v.stages.map((s) => (s.key === nextKey ? { ...s, state: 'running', startedAt: Date.now(), note: '' } : s.state === 'failed' ? { ...s, state: 'running' } : s)) }));
+        const events = [...(state.events || [])];
+        let out;
+        try {
+          out = await relayStep(state, headers, (ev) => {
+            events.push(ev);
+            setJob((v) => v && ({ ...v, events: events.slice(-40), updatedAt: Date.now() }));
+          });
+          networkRetries = 0;
+        } catch (err) {
+          if (networkRetries++ < 2 && /connection dropped|Failed to fetch|NetworkError|load failed/i.test(err.message)) { await new Promise((r) => setTimeout(r, 3000 * networkRetries)); continue; }
+          setJob((v) => v && ({ ...v, status: 'failed', error: { stage: nextKey, message: err.message }, stages: v.stages.map((s) => (s.key === nextKey ? { ...s, state: 'failed' } : s)) }));
+          return;
+        }
+        relayState.current = out.state;
+        if (out.view.status === 'done' && out.state.result?.pdfBase64) {
+          if (pdfUrl.current) URL.revokeObjectURL(pdfUrl.current);
+          pdfUrl.current = pdfObjectUrl(out.state.result.pdfBase64);
+          out.state.result.pdfBase64 = null; // keep memory low; the Blob URL now holds the PDF
+          setJob({ ...out.view, result: { ...out.view.result, downloadUrl: pdfUrl.current } });
+          return;
+        }
+        setJob(out.view);
+        if (out.view.status !== 'running') return; // needs_input | failed | done without a PDF
+      }
+    } finally { relayBusy.current = false; }
+  }
+
   async function retry() {
     setError('');
+    if (relay) { runRelay(true); return; }
     try { const j = await api(`/api/jobs/${job.id}/retry`, { method: 'POST', headers }); setJob(j); } catch (err) { setError(err.message); }
   }
 
-  function reset() { setJob(null); setError(''); }
+  function reset() {
+    setJob(null); setError('');
+    relayState.current = null;
+    if (pdfUrl.current) { URL.revokeObjectURL(pdfUrl.current); pdfUrl.current = null; }
+  }
 
   function onFiles(list) {
     const next = [...files, ...Array.from(list)].slice(0, 6);
@@ -124,7 +247,7 @@ export default function App() {
               <input id="files" type="file" multiple accept="image/*,.pdf,.txt,.md" onChange={(e) => onFiles(e.target.files)} />
               <label htmlFor="files">
                 <span className="drop-title">Optional: logo, photographs or documents</span>
-                <span className="drop-sub">PNG, JPG, SVG, PDF or text · up to 6 files · 10 MB each · kept only while the research runs</span>
+                <span className="drop-sub">PNG, JPG, SVG, PDF or text · up to 6 files · {health?.maxFileMb || 10} MB each · kept only while the research runs</span>
               </label>
               {files.length > 0 && (
                 <ul className="files">
@@ -184,7 +307,8 @@ export default function App() {
               ))}
             </ol>
 
-            {running && <p className="fine">Deep research typically takes 6–12 minutes. Progress reflects real steps; nothing here is simulated. You can keep this page open on your phone.</p>}
+            {running && !relay && <p className="fine">Deep research typically takes 6–12 minutes. Progress reflects real steps; nothing here is simulated. You can keep this page open on your phone.</p>}
+            {running && relay && <p className="fine">Deep research typically takes 6–12 minutes. Progress reflects real steps; nothing here is simulated. On this host your browser carries the research from step to step, so keep this tab open and your screen on until the edition is ready.</p>}
 
             {job.status === 'failed' && (
               <div className="panel fail">
@@ -244,7 +368,7 @@ export default function App() {
                   <a className="cta" href={job.result.downloadUrl} download={job.result.filename}>Download PDF</a>
                   <button className="ghost" onClick={reset}>Start another</button>
                 </div>
-                <p className="fine">This download link is private to this session and expires in about two hours.</p>
+                <p className="fine">{relay ? 'The PDF exists only in this browser tab: download it before you leave. Nothing was stored on the server.' : 'This download link is private to this session and expires in about two hours.'}</p>
               </div>
             )}
 

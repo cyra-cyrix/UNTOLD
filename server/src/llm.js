@@ -2,10 +2,46 @@
 // - askJSON: structured output (strict JSON schema), optionally with the built-in web_search tool.
 // - Collects url_citation annotations so every research step returns the sources it actually read.
 import OpenAI from 'openai';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { config } from './config.js';
 import { netFetch } from './net.js';
 
-const client = new OpenAI({ timeout: 10 * 60 * 1000, maxRetries: 2, fetch: netFetch });
+const client = new OpenAI({ timeout: config.llmTimeoutMs, maxRetries: config.llmMaxRetries, fetch: netFetch });
+
+// ---- background mode (relay hosts) ----
+// A stage may be split across several short requests. Inside an LLM context, calls are created with background:true
+// on the OpenAI side, polled until done, and — when the step's deadline arrives first — suspended: PendingLLM carries
+// the response id back into the job state so the next request resumes polling instead of starting over. Finished
+// results are cached in the same context so re-running a stage does not repeat earlier calls.
+const als = new AsyncLocalStorage();
+export class PendingLLM extends Error {
+  constructor(key, id) { super(`LLM call ${key} still running in the background`); this.pending = true; this.key = key; this.id = id; }
+}
+/** store: { pending: {key: responseId}, completed: {key: {data, meta}}, startedAt: {key: epoch ms}, deadline: epoch ms } */
+export const withLLMContext = (store, fn) => als.run({ ...store, seq: {} }, fn);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function createOrResume(request, key, st, onEvent) {
+  let id = st.pending[key];
+  if (!id) {
+    const created = await client.responses.create({ ...request, background: true }, { timeout: 60_000, maxRetries: 2 });
+    id = created.id;
+    st.pending[key] = id;
+    st.startedAt[key] = Date.now();
+  } else {
+    onEvent?.({ type: 'info', message: 'Resuming the research task that is still running on the AI service…' });
+  }
+  for (;;) {
+    const r = await client.responses.retrieve(id, {}, { timeout: 30_000, maxRetries: 2 });
+    if (r.status === 'completed') { delete st.pending[key]; return r; } // startedAt[key] is kept for the timing
+    if (r.status === 'failed' || r.status === 'cancelled' || r.status === 'incomplete') {
+      delete st.pending[key];
+      throw new Error(`The AI service did not complete this step (${r.status}${r.error?.message ? ': ' + r.error.message : ''}).`);
+    }
+    if (Date.now() >= st.deadline) throw new PendingLLM(key, id);
+    await sleep(3000);
+  }
+}
 
 /** Build a strict-mode object schema: all keys required, no extra properties. */
 export function obj(properties, description) {
@@ -79,6 +115,7 @@ function tryParse(text) {
  * @param {'low'|'medium'|'high'} [o.reasoning]
  * @param {Array} [o.images]        optional array of data-URL strings to attach as images
  * @param {(e:object)=>void} [o.onEvent]  progress callback
+ * @param {number} [o.timeoutMs]    per-call timeout (defaults to the configured LLM timeout)
  */
 export async function askJSON(o) {
   const model = o.model || config.model;
@@ -98,7 +135,15 @@ export async function askJSON(o) {
   }
 
   const started = Date.now();
-  const response = await client.responses.create(request);
+  const st = als.getStore();
+  let key = null;
+  if (st) {
+    key = `${o.name}#${(st.seq[o.name] = (st.seq[o.name] || 0) + 1)}`;
+    if (st.completed[key]) { o.onEvent?.({ type: 'llm', name: o.name, ...st.completed[key].meta, citations: st.completed[key].meta.citations.length, cached: true }); return st.completed[key]; }
+  }
+  const response = st
+    ? await createOrResume(request, key, st, o.onEvent)
+    : await client.responses.create(request, o.timeoutMs ? { timeout: o.timeoutMs } : undefined);
   const text = extractText(response);
   let data = tryParse(text);
 
@@ -118,9 +163,10 @@ export async function askJSON(o) {
     model,
     searches: countSearches(response),
     citations: extractCitations(response),
-    ms: Date.now() - started,
+    ms: Date.now() - (st?.startedAt?.[key] || started),
     usage: response.usage ? { input: response.usage.input_tokens, output: response.usage.output_tokens } : null,
   };
   o.onEvent?.({ type: 'llm', name: o.name, ...meta, citations: meta.citations.length });
+  if (st) st.completed[key] = { data, meta };
   return { data, meta };
 }
