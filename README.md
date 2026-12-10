@@ -84,8 +84,12 @@ no system Chromium is present. Jobs are kept in memory on the single instance; t
 
 1. In the Netlify project, set `OPENAI_API_KEY` (scope: Functions/Runtime) and optionally `UNTOLD_ACCESS_CODE`.
    Variables are fixed per deploy, so redeploy after changing them.
-2. Connect the GitHub repo (branch `claude/untold-brain-mvp-db56i1` or `main`) for continuous deployment, or deploy with
-   the Netlify CLI (`netlify deploy --prod --build`).
+2. Connect the GitHub repo for push-to-deploy: Netlify project → **Project configuration → Build & deploy → Continuous
+   deployment → Link repository**, choose `cyra-cyrix/UNTOLD`, production branch `claude/untold-brain-mvp-db56i1` (or
+   `main` once merged). Build command and publish directory come from `netlify.toml`. Alternatively deploy with the
+   Netlify CLI (`netlify deploy --prod --build`).
+3. Netlify's AI Gateway supplies `OPENAI_API_KEY` automatically on credit-based plans (verified: the research stages,
+   including web search, run through it). To use your own OpenAI account instead, set `OPENAI_API_KEY` yourself.
 
 ### Container (any host)
 
