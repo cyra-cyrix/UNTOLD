@@ -75,6 +75,20 @@ cd server && OPENAI_API_KEY=... UNTOLD_DEBUG=1 node bin/run-cli.js "Jose Dominic
 
 ## Deploy
 
+### Netlify (configured)
+
+The repo carries `netlify.toml` and `netlify/server/index.mjs`, so it runs on **Netlify Server** (long-lived Node, Early
+Access) with the PWA served from `web/dist`. PDF rendering uses a Lambda-style Chromium build (`@sparticuz/chromium`) when
+no system Chromium is present. Jobs are kept in memory on the single instance; the instance stays alive while a job runs
+(`waitUntil`) and stops after five idle minutes.
+
+1. In the Netlify project, set `OPENAI_API_KEY` (scope: Functions/Runtime) and optionally `UNTOLD_ACCESS_CODE`.
+   Variables are fixed per deploy, so redeploy after changing them.
+2. Connect the GitHub repo (branch `claude/untold-brain-mvp-db56i1` or `main`) for continuous deployment, or deploy with
+   the Netlify CLI (`netlify deploy --prod --build`).
+
+### Container (any host)
+
 The simplest deployment is the included `Dockerfile` (Playwright base image with Chromium). Any host that runs a
 container works (Fly.io, Render, Railway, Cloud Run with a 15-minute request timeout, a VM). Set `OPENAI_API_KEY` and,
 for an internal team, `UNTOLD_ACCESS_CODE` as secrets. The server never exposes credentials to the browser.
