@@ -95,3 +95,15 @@ with provenance rules, the 9-page editorial PDF, retry without losing input, rat
 temporary-only data handling.
 
 Not built on purpose: registration, authentication, CRM, dashboards, subscriptions, persistent storage.
+
+## Verified in testing (v0.1)
+
+Internal test runs on 9–10 December 2026 with real research (no placeholders):
+
+- **Identity matching**: "Jose Dominic, CGH Earth, Kochi" resolved at 95% confidence; "Kochouseph Chittilappilly, V-Guard" at 99%. A deliberately vague "Thomas, Kochi" stopped before research with candidate matches and questions for the user.
+- **Research quality / citations**: 31–32 findings per subject from 18–23 public sources (official sites, interviews, awards pages, registries), 16–26 web searches, every finding classified and source-referenced; namesakes explicitly excluded.
+- **Narrative differentiation**: two directions with different audiences and value propositions, plus a recorded critical review and provisional recommendation.
+- **Brand extraction**: logo, eight brand colours and site fonts extracted from cghearth.com and turned into the palette; graceful typographic fallback when a website is unreachable.
+- **Photograph selection**: a Wikipedia lead image with an exact title match was accepted as the cover portrait after a vision check; pages without a name-tied image yielded no portrait (typographic cover) rather than a guess.
+- **PDF formatting**: 9 A4 pages, bundled fonts, auto-fit, no overflow.
+- **Download**: end-to-end in a headless browser on a 390px mobile viewport: input → seven live stages → "Edition ready" → PDF downloaded (valid `%PDF`), no console errors. A full run took 10–17 minutes.

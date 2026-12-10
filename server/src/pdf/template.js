@@ -422,7 +422,7 @@ ol.steps em{display:block;font-style:normal;font-size:.86em;color:var(--muted)}
 .cover{background:var(--ink);color:var(--paper);padding:14mm 15mm;display:flex;flex-direction:column;justify-content:space-between}
 .cover .wordmark{color:var(--paper)}
 .cover-photo{position:absolute;inset:0;z-index:0}
-.cover-photo img{width:100%;height:100%;object-fit:cover;object-position:center top;display:block}
+.cover-photo img{width:100%;height:100%;object-fit:cover;object-position:center 18%;display:block}
 .cover-photo .shade{position:absolute;inset:0;background:linear-gradient(180deg, rgba(0,0,0,.25) 0%, rgba(0,0,0,.05) 35%, rgba(0,0,0,.78) 72%, rgba(0,0,0,.92) 100%)}
 .cover-art{position:absolute;inset:0;overflow:hidden;z-index:0}
 .cover-art .orb{position:absolute;right:-30mm;top:40mm;width:150mm;height:150mm;border-radius:50%;background:radial-gradient(circle at 35% 35%, var(--primary), transparent 70%);opacity:.75}
