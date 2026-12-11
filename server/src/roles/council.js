@@ -51,7 +51,7 @@ ${INTEGRITY_RULES}`;
   const pts = (xs) => list(xs, (p) => `- [${p.classification}] ${p.point} (${p.basis})`);
   const input = `TARGET PERSON:\n${identityBrief(ctx.identity)}\n\nDOSSIER SUMMARY:\n${r.summary}\n\nCOMPANY BACKGROUND:\n${r.company_background}\n\nKEY FINDINGS:\n${list(r.findings, (f) => `- [${f.classification}] ${f.statement} ${f.source_urls.slice(0, 2).join(' ')}`)}\n\nDIGITAL PRESENCE:\n${list(r.digital_presence, (x) => `- ${x.platform}: ${x.observation}`)}\n\nREGIONAL/INDUSTRY CONNECTIONS:\n${list(a.connections, (c) => `- [${c.classification}] ${c.theme}: ${c.statement}`)}\n\nDETECTIVE — DISTINCTIVE CHARACTERISTICS:\n${pts(d.distinctive_characteristics)}\n\nTURNING POINTS:\n${pts(d.turning_points)}\n\nEXPERTISE:\n${pts(d.expertise)}\n\nPHILOSOPHY:\n${pts(d.professional_philosophy)}\n\nUNUSUAL DECISIONS:\n${pts(d.unusual_decisions)}\n\nCONTRIBUTIONS:\n${pts(d.documented_contributions)}\n\nUNTOLD HYPOTHESES:\n${list(d.untold_hypotheses, (h) => `- [${h.classification}] ${h.hypothesis} — ${h.why_plausible}`)}\n\nINFORMATION GAPS:\n${list(d.information_gaps, (g) => `- ${g}`)}\n\nEVIDENCE QUALITY: ${d.evidence_quality.rating} — ${d.evidence_quality.explanation}`;
 
-  const { data } = await askJSON({ name: 'editorial_debate', schema, instructions, input, model: config.model, reasoning: 'high', onEvent });
+  const { data } = await askJSON({ name: 'editorial_debate', schema, instructions, input, model: config.model, reasoning: 'medium', onEvent }); // medium: the same two-direction debate in roughly half the time of 'high'
 
   // Normalise: labels, exactly 5 headlines/themes where possible.
   data.directions = (data.directions || []).slice(0, 2).map((dir, i) => ({

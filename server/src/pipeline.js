@@ -9,7 +9,7 @@ import { investigate } from './roles/researcher.js';
 import { analyseBusiness } from './roles/analyst.js';
 import { detectStories } from './roles/detective.js';
 import { debateDirections } from './roles/council.js';
-import { directCreative } from './roles/creative.js';
+import { directCreative, prepareVisualMaterial } from './roles/creative.js';
 import { buildHtml } from './pdf/template.js';
 import { renderPdf } from './pdf/render.js';
 
@@ -57,6 +57,15 @@ const stageRunners = {
     return true;
   },
   analysis: async (job, onEvent) => {
+    // Server mode: website inspection, photograph retrieval and the vision pass only need the identity and the
+    // dossier, so they run now, in parallel with the analyst, instead of after the council. (Relay mode runs one
+    // request per stage and keeps nothing in memory between requests, so it cannot carry the promise over.)
+    if (!job.relay && !job.visualMaterial) {
+      job.visualMaterial = prepareVisualMaterial(job.ctx, onEvent).catch((err) => {
+        onEvent({ type: 'warning', message: `Brand material could not be prepared early (${sanitiseError(err)}); it will be gathered again in the design stage.` });
+        return null;
+      });
+    }
     const a = await analyseBusiness(job.ctx, onEvent);
     job.ctx.analysis = a;
     setStage(job, 'analysis', 'done', `${a.connections.length} industry/regional connections`);
@@ -80,7 +89,9 @@ const stageRunners = {
     return true;
   },
   creative: async (job, onEvent) => {
-    const design = await directCreative(job.ctx, onEvent);
+    const prepared = job.visualMaterial ? await job.visualMaterial : null;
+    job.visualMaterial = null;
+    const design = await directCreative(job.ctx, onEvent, prepared);
     job.ctx.design = design;
     const bits = [`palette ${design.palette.primary}/${design.palette.accent}`, design.assets.logo ? 'logo' : 'no logo', design.assets.portrait ? 'portrait' : 'no verified portrait (typographic cover)'];
     setStage(job, 'creative', 'done', bits.join(' · '));
@@ -142,11 +153,12 @@ export async function runStage(job, key, onEvent) {
   const s = job.stages[key];
   try {
     let cont;
-    if (job.relay && config.stageBudgetMs) {
-      // Relay hosts: LLM calls run in OpenAI background mode and may be suspended/resumed across requests.
+    if (job.relay) {
+      // Relay hosts: LLM calls run in OpenAI background mode and may be suspended/resumed across requests. The browser
+      // also records each task id as it starts, so a step cut off by a locked phone resumes instead of starting over.
       s.llm = s.llm && typeof s.llm === 'object' ? s.llm : { pending: {}, completed: {} };
       s.llm.pending ||= {}; s.llm.completed ||= {}; s.llm.startedAt ||= {};
-      const deadline = Date.now() + config.stageBudgetMs - 30_000;
+      const deadline = config.stageBudgetMs ? Date.now() + config.stageBudgetMs - 30_000 : Infinity;
       cont = await withLLMContext({ pending: s.llm.pending, completed: s.llm.completed, startedAt: s.llm.startedAt, deadline }, () => stageRunners[key](job, onEvent));
     } else {
       cont = await stageRunners[key](job, onEvent);
@@ -186,7 +198,7 @@ export async function runPipeline(job) {
   job.status = 'running';
   job.error = null;
   job.needsInput = null;
-  const onEvent = (e) => addEvent(job, e);
+  const onEvent = (e) => { if (e.type !== 'llm_pending' && e.type !== 'llm_done') addEvent(job, e); };
   for (let key = nextStage(job); key; key = nextStage(job)) {
     const outcome = await runStage(job, key, onEvent);
     if (outcome !== 'continue') return;

@@ -28,6 +28,9 @@ async function createOrResume(request, key, st, onEvent) {
     id = created.id;
     st.pending[key] = id;
     st.startedAt[key] = Date.now();
+    // Control message for the browser: it stores the id with the research state so that a run interrupted mid-step
+    // (locked phone, closed tab) resumes this very task instead of starting the stage over.
+    onEvent?.({ type: 'llm_pending', key, id, startedAt: st.startedAt[key] });
   } else {
     onEvent?.({ type: 'info', message: 'Resuming the research task that is still running on the AI service…' });
   }
@@ -39,7 +42,7 @@ async function createOrResume(request, key, st, onEvent) {
       throw new Error(`The AI service did not complete this step (${r.status}${r.error?.message ? ': ' + r.error.message : ''}).`);
     }
     if (Date.now() >= st.deadline) throw new PendingLLM(key, id);
-    await sleep(3000);
+    await sleep(2000);
   }
 }
 
@@ -167,6 +170,10 @@ export async function askJSON(o) {
     usage: response.usage ? { input: response.usage.input_tokens, output: response.usage.output_tokens } : null,
   };
   o.onEvent?.({ type: 'llm', name: o.name, ...meta, citations: meta.citations.length });
-  if (st) st.completed[key] = { data, meta };
+  if (st) {
+    st.completed[key] = { data, meta };
+    // Control message: the finished result travels to the browser now, so a later resume of this stage reuses it.
+    o.onEvent?.({ type: 'llm_done', key, result: st.completed[key] });
+  }
   return { data, meta };
 }

@@ -1,9 +1,13 @@
 {
+  "id": "/",
   "name": "UNTOLD BRAIN",
   "short_name": "UNTOLD",
   "description": "Human storytelling research by UNTOLD PEOPLE, Kochi.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "orientation": "portrait",
+  "categories": ["productivity"],
   "background_color": "#f4efe6",
   "theme_color": "#141414",
   "icons": [

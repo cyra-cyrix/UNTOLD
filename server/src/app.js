@@ -145,7 +145,8 @@ export function createApp() {
     }
   });
 
-  // Streams NDJSON: {"type":"event",...} lines while the stage runs, a heartbeat every 10 s, then
+  // Streams NDJSON: {"type":"event",...} lines while the stage runs, {"type":"resume",...} control lines carrying the
+  // ids/results of AI tasks (so an interrupted step can be resumed), a heartbeat every 10 s, then
   // {"type":"done","view":…,"state":…}. The response starts immediately so host idle timeouts never trip.
   app.post('/api/relay/step', requireAccess, async (req, res) => {
     let job;
@@ -163,7 +164,11 @@ export function createApp() {
     const stage = job.stages && Object.keys(job.stages).find((k) => job.stages[k].state !== 'done');
     console.log(`[relay ${job.id}] step ${stage || 'finish'}`);
     try {
-      await runRelayStep(job, (e) => { const ev = { at: Date.now(), ...e }; job.events.push(ev); if (job.events.length > 200) job.events.splice(0, job.events.length - 200); job.updatedAt = Date.now(); write({ type: 'event', event: ev }); });
+      await runRelayStep(job, (e) => {
+        // llm_pending / llm_done are control messages for the browser's resume logic, not log lines.
+        if (e.type === 'llm_pending' || e.type === 'llm_done') { write({ type: 'resume', stage, event: e }); return; }
+        const ev = { at: Date.now(), ...e }; job.events.push(ev); if (job.events.length > 200) job.events.splice(0, job.events.length - 200); job.updatedAt = Date.now(); write({ type: 'event', event: ev });
+      });
       write({ type: 'done', view: relayView(job), state: relayStateOut(job) });
     } catch (e) {
       console.error(`[relay ${job.id}] step crashed`, e);

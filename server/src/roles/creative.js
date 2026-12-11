@@ -158,8 +158,14 @@ Logo rules: use the logo only if a candidate is clearly a logo/wordmark of accep
   };
 }
 
-export async function directCreative(ctx, onEvent) {
+/** Brand material + vision descriptions. Separate so the server can start it while the analyst is still working. */
+export async function prepareVisualMaterial(ctx, onEvent) {
   const material = await gatherBrandMaterial(ctx, onEvent);
   const described = await describeImages(material, onEvent);
+  return { material, described };
+}
+
+export async function directCreative(ctx, onEvent, prepared = null) {
+  const { material, described } = prepared || (await prepareVisualMaterial(ctx, onEvent));
   return designSpecification(ctx, material, described, onEvent);
 }

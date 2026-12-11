@@ -6,12 +6,14 @@ Give it a person's name and whatever you know (company, website, public profile 
 It researches the public record, analyses the person's business and regional context, debates two competing storytelling
 directions and produces one premium editorial PDF (8–9 pages, A4) for immediate download.
 
-One screen. No accounts, no database, no dashboard.
+One screen. No accounts, no database, no dashboard. The phone (or laptop) itself remembers: the run in progress and every
+finished edition, PDF included, are kept in the browser's own storage (IndexedDB) so the team can leave while the research
+runs, come back later, and re-download earlier editions. Nothing is stored on the server.
 
 ## How it works
 
 ```
-web/      React + Vite PWA (one screen: input → honest progress → PDF download)
+web/      React + Vite PWA (one screen: input → honest progress → PDF download; src/store.js = on-device storage)
 server/   Node/Express server-side function
   src/roles/identity.js    Stage 1  Understanding identity (stops and asks for more detail when confidence is low)
   src/roles/researcher.js  Role 1   Investigative researcher (OpenAI web search, sourced findings, classifications)
@@ -40,7 +42,23 @@ Two execution modes share the same stages (`GET /api/health` reports which one i
 - **relay** (automatic on Vercel, or `UNTOLD_MODE=relay`): a request may only last a few minutes and no memory is shared
   between requests, so each of the seven stages runs in its own request. The server streams progress, returns the updated
   research state, and the browser sends it back for the next stage. The PDF comes back inside the last response and is
-  downloaded from the browser's memory. Nothing is stored on the server, not even temporarily.
+  saved on the device. Nothing is stored on the server, not even temporarily. Every AI call runs in OpenAI background
+  mode and the server tells the browser the task id the moment it starts (`{"type":"resume"}` lines in the stream), so
+  a step cut off by a locked phone or a closed app resumes that very task on the next attempt instead of starting the
+  stage again.
+
+### Leaving and coming back (on-device storage)
+
+- The active run is written to IndexedDB after every step and every progress message; the request text is kept as a
+  draft while typing. Opening the app again shows the run exactly where it was and continues it: in server mode it
+  polls the job (which kept running on the server); in relay mode it posts the saved state, including the ids of the
+  AI tasks still running, so the research carries on from the same point. When the app regains focus or the network
+  returns, an interrupted relay step restarts by itself.
+- A finished edition (summary, page count and the PDF file) is stored on the device under “Previous editions” on the
+  home screen: download or share it again, reuse its request text, or delete it. Server-mode PDFs are fetched and
+  stored as soon as the job finishes, so they outlive the server's two-hour TTL.
+- The screen is kept awake while a relay run is on screen (Wake Lock, where the browser allows it).
+- Storage is per browser/profile on that device. Clearing site data removes it. No Supabase, no accounts.
 
 Each role is a separate module with its own prompt and strict JSON schema so it can later become an independent agent.
 
@@ -65,7 +83,8 @@ with the same title) and a vision check confirms a single-person portrait. Other
 | `POST` | `/api/relay/step` | Relay mode. JSON `{ state }`; runs the next stage and streams NDJSON progress lines, ending with `{ type: "done", view, state }`. The final step carries the PDF as base64. A failed stage is retried by posting the same state again. |
 
 Server mode: jobs, uploads and PDFs are kept in memory / a temp directory and purged after `UNTOLD_JOB_TTL_MINUTES`
-(default 120). Relay mode: nothing is kept between requests. Nothing is written to a database. Submitted text is never logged.
+(default 120). Relay mode: nothing is kept between requests. Nothing is written to a database on the server. Submitted
+text is never logged. The browser keeps its own copy of runs and editions on the device (see above).
 
 ## Run locally
 
@@ -106,10 +125,11 @@ invocations. The PWA is served by Vercel's CDN from `web/dist`; every `/api/*` r
    research and analysis stages take 2–4 minutes each with 15–25 web searches.
 4. Each push to the production branch deploys automatically; other branches get preview URLs.
 
-Trade-offs in relay mode: the browser tab must stay open for the whole run (the browser carries the state), uploads are
-limited to about 3 MB in total (photographs are downscaled in the browser first), per-IP rate limiting is per function
-instance, so the access code is the real gate, and there is no download link to share: the PDF lives in the tab until
-downloaded. PDF rendering uses the Lambda-style Chromium build (`@sparticuz/chromium`) inside the function.
+Trade-offs in relay mode: the browser drives the run, so a stage only advances while the app is open (the AI task that
+is running keeps going on the AI service meanwhile, and the app resumes it when reopened); uploads are limited to about
+3 MB in total (photographs are downscaled in the browser first); per-IP rate limiting is per function instance, so the
+access code is the real gate; and there is no server download link: the PDF is saved on the device. PDF rendering uses
+the Lambda-style Chromium build (`@sparticuz/chromium`) inside the function.
 
 ### Netlify (configured)
 
@@ -145,9 +165,12 @@ stage), `UNTOLD_MODEL` / `UNTOLD_FAST_MODEL`, `UNTOLD_ACCESS_CODE`, `UNTOLD_RATE
 
 ## Scope of v0.1
 
-Built: the one-screen PWA, the seven-stage research pipeline with five specialist roles, brand and photograph extraction
-with provenance rules, the 9-page editorial PDF, retry without losing input, rate limiting, unguessable download links,
-temporary-only data handling.
+Built: the one-screen PWA with on-device history and resume, the seven-stage research pipeline with five specialist
+roles, brand and photograph extraction with provenance rules, the 9-page editorial PDF, retry without losing input, rate
+limiting, unguessable download links, temporary-only data handling on the server.
+
+Speed: in server mode the website inspection, photograph retrieval and vision pass start during the analysis stage
+instead of after the council; the editorial council runs at medium reasoning effort; relay polling is every 2 s.
 
 Not built on purpose: registration, authentication, CRM, dashboards, subscriptions, persistent storage.
 
@@ -163,3 +186,4 @@ Internal test runs on 9–10 December 2026 with real research (no placeholders):
 - **Photograph selection**: a Wikipedia lead image with an exact title match was accepted as the cover portrait after a vision check; pages without a name-tied image yielded no portrait (typographic cover) rather than a guess.
 - **PDF formatting**: 9 A4 pages, bundled fonts, auto-fit, no overflow.
 - **Download**: end-to-end in a headless browser on a 390px mobile viewport: input → seven live stages → "Edition ready" → PDF downloaded (valid `%PDF`), no console errors. A full run took 10–17 minutes.
+- **Leave and come back, 11 December 2026** (headless Chromium, 390 px, against the real server with a stubbed OpenAI endpoint and against a fast fake backend): a relay step interrupted by closing the app resumed the same background task on reopening (one task created, polled across both attempts); the run in progress, the finished edition and its PDF survived page reloads; a server-mode PDF stayed downloadable from the device after the server had forgotten the job; an unfinished job that expired on the server was reported as such with the request text kept.

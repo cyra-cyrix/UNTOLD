@@ -16,13 +16,14 @@ The app runs in "relay" mode on Vercel: one request per stage, nothing stored on
    should be restricted (the UI then asks for it). Redeploy after changing variables.
 4. **Settings → Functions**: Fluid compute must be on (default). Pro plan: raise `maxDuration` in `vercel.json` to 800.
 5. Check `https://<project>.vercel.app/api/health` → `"ok":true`, `"mode":"relay"`, `"aiConfigured":true`.
-6. Test with: `Jose Dominic, CGH Earth, Kochi, https://www.cghearth.com`. A run takes 12–16 minutes; the tab must
-   stay open. The PDF downloads from the browser at the end.
+6. Test with: `Jose Dominic, CGH Earth, Kochi, https://www.cghearth.com`. A run takes roughly 10–15 minutes. The app can
+   be left and reopened: progress is saved on the device and the research resumes where it stopped (the stage only
+   advances while the app is open). The PDF is saved on the device and listed under “Previous editions”.
 
 If the last stage reports that no Chromium could be found, set `CHROMIUM_PACK_URL` to the `.tar` pack of the
 `@sparticuz/chromium` release that matches the version in `package.json` (GitHub: Sparticuz/chromium → Releases).
 
-## Option B — Netlify (background jobs: the phone can lock mid-run; AI Gateway supplies the OpenAI key)
+## Option B — Netlify (background jobs: the research keeps running on the server while the phone is locked or the app is closed; AI Gateway supplies the OpenAI key)
 
 1. Netlify team must have usage allowance left (the free team used it up on 10 Dec 2026).
 2. Existing project `untold-brain` → **Project configuration → Build & deploy → Continuous deployment →

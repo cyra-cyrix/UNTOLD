@@ -1,4 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
+import {
+  storageAvailable, requestPersistence, saveRun, listRuns, deleteRun, setActiveRunId, getActiveRunId,
+  loadDraft, saveDraft, loadAccessCode, saveAccessCode, base64ToBlob,
+} from './store.js';
 
 const STAGE_LABELS = [
   'Understanding identity',
@@ -19,16 +23,22 @@ https://www.linkedin.com/in/…
 Instagram: @…
 Notes: founder of a responsible-tourism hotel group; spoke at …`;
 
+const TRANSIENT = /connection dropped|Failed to fetch|NetworkError|load failed|network connection was lost|aborted|timed out|50[234]/i;
+
 async function api(path, opts = {}) {
   const res = await fetch(path, opts);
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  if (!res.ok) { const e = new Error(data.error || `Request failed (${res.status})`); e.status = res.status; throw e; }
   return data;
 }
 
 function fmtTime(ms) {
   const s = Math.max(0, Math.round(ms / 1000));
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
+}
+
+function fmtDate(ts) {
+  try { return new Date(ts).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); } catch { return ''; }
 }
 
 /** Large photographs are downscaled in the browser before upload (max 1600 px). Logos and small files are untouched. */
@@ -50,18 +60,31 @@ async function shrinkImage(file, maxDim = 1600, quality = 0.85) {
 
 /**
  * Relay mode: run ONE stage. The server streams NDJSON progress lines and ends with {type:'done', view, state}.
- * Resolves to that final message; throws if the connection drops first (the caller may simply call again).
+ * {type:'resume'} lines carry the ids / results of AI tasks so an interrupted step can be resumed (onResume).
+ * Resolves to the final message; throws if the connection drops first (the caller may simply call again).
  */
-async function relayStep(state, headers, onEvent) {
-  const res = await fetch('/api/relay/step', { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ state }) });
-  if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.error || `Request failed (${res.status})`); }
+async function relayStep(state, headers, onEvent, onResume) {
+  // The server writes a heartbeat every 10 s; a connection that goes silent (phone locked, network switched) is cut
+  // after 60 s so the caller can retry and resume rather than wait on a dead socket.
+  const ctl = new AbortController();
+  let watchdog = setTimeout(() => ctl.abort(), 90_000);
+  const kick = () => { clearTimeout(watchdog); watchdog = setTimeout(() => ctl.abort(), 60_000); };
+  let res;
+  try {
+    res = await fetch('/api/relay/step', { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ state }), signal: ctl.signal });
+    if (!res.ok) { const d = await res.json().catch(() => ({})); const e = new Error(d.error || `Request failed (${res.status})`); e.status = res.status; throw e; }
+  } catch (e) { clearTimeout(watchdog); throw e.name === 'AbortError' ? new Error('The connection went silent; the step was aborted. Retry to continue from the same step.') : e; }
   const reader = res.body.getReader();
   const dec = new TextDecoder();
   let buf = '';
   let done = null;
+  try {
   for (;;) {
-    const { value, done: eof } = await reader.read();
+    let chunk;
+    try { chunk = await reader.read(); } catch (e) { throw e.name === 'AbortError' ? new Error('The connection went silent; the step was aborted. Retry to continue from the same step.') : e; }
+    const { value, done: eof } = chunk;
     if (eof) break;
+    kick();
     buf += dec.decode(value, { stream: true });
     let i;
     while ((i = buf.indexOf('\n')) >= 0) {
@@ -71,10 +94,12 @@ async function relayStep(state, headers, onEvent) {
       let msg;
       try { msg = JSON.parse(line); } catch { continue; }
       if (msg.type === 'event') onEvent(msg.event);
+      else if (msg.type === 'resume') onResume(msg);
       else if (msg.type === 'done') done = msg;
       else if (msg.type === 'error') throw new Error(msg.error);
     }
   }
+  } finally { clearTimeout(watchdog); }
   if (!done) throw new Error('The connection dropped before this step finished. Retry to continue from the same step.');
   return done;
 }
@@ -88,44 +113,171 @@ function fileToBase64(file) {
   });
 }
 
-function pdfObjectUrl(base64) {
-  const bin = atob(base64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+const canShareFiles = (() => {
+  try { return typeof navigator.canShare === 'function' && navigator.canShare({ files: [new File(['x'], 'x.pdf', { type: 'application/pdf' })] }); } catch { return false; }
+})();
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename || 'UNTOLD.pdf'; a.rel = 'noopener';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
+
+async function shareBlob(blob, filename, title) {
+  try { await navigator.share({ files: [new File([blob], filename || 'UNTOLD.pdf', { type: 'application/pdf' })], title: title || 'UNTOLD edition' }); } catch { /* cancelled */ }
+}
+
+const STATUS_LABEL = { queued: 'In progress', running: 'In progress', needs_input: 'Needs details', failed: 'Paused', done: 'Edition ready', expired: 'Expired on server' };
+const UNFINISHED = new Set(['queued', 'running', 'failed', 'needs_input']);
 
 export default function App() {
   const [health, setHealth] = useState(null);
-  const [text, setText] = useState('');
+  const [text, setText] = useState(() => loadDraft());
   const [files, setFiles] = useState([]);
-  const [accessCode, setAccessCode] = useState(() => sessionStorage.getItem('untold-access') || '');
+  const [accessCode, setAccessCode] = useState(() => loadAccessCode());
   const [job, setJob] = useState(null);
+  const [mode, setMode] = useState(null); // execution mode of the run on screen ('relay' | 'server'); health decides for new runs
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [now, setNow] = useState(Date.now());
-  const pollRef = useRef(null);
+  const [history, setHistory] = useState([]);
+  const [restoring, setRestoring] = useState(storageAvailable);
   const resultRef = useRef(null);
+  const formRef = useRef(null);
+  const jobRef = useRef(null);
+  const runRef = useRef(null); // { id, mode, record } — the run on screen and its stored record
   const relayState = useRef(null); // relay mode: the opaque research state carried between steps
   const relayBusy = useRef(false);
-  const pdfUrl = useRef(null);
-  const relay = health?.mode === 'relay';
+  const saveTimer = useRef(null);
+  const wakeLock = useRef(null);
+  const relay = (mode || health?.mode) === 'relay';
 
+  useEffect(() => { jobRef.current = job; }, [job]);
   useEffect(() => { api('/api/health').then(setHealth).catch(() => setHealth({ ok: false })); }, []);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
+  useEffect(() => { const t = setTimeout(() => saveDraft(job ? '' : text), 400); return () => clearTimeout(t); }, [text, job]);
 
-  // Poll job status while it runs.
+  // On launch: load the editions stored on this device and pick up the run that was in progress when the app was left.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        await requestPersistence();
+        const [runs, activeId] = await Promise.all([listRuns(), getActiveRunId()]);
+        if (cancelled) return;
+        setHistory(runs);
+        const active = activeId ? runs.find((r) => r.id === activeId) : null;
+        if (active && UNFINISHED.has(active.status)) resumeRun(active);
+        else if (activeId) setActiveRunId(null);
+      } catch (e) { console.warn('[store]', e); }
+      finally { if (!cancelled) setRestoring(false); }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  // Coming back to the app (screen unlocked, tab re-opened, network back): continue a relay run that was interrupted.
+  useEffect(() => {
+    const h = async () => {
+      if (document.visibilityState !== 'visible') return;
+      const j = jobRef.current; const r = runRef.current;
+      if (r?.mode === 'relay' && j && (['queued', 'running'].includes(j.status) || (j.status === 'failed' && j.error?.transient))) { await holdScreen(); runRelay(true); }
+    };
+    document.addEventListener('visibilitychange', h);
+    window.addEventListener('online', h);
+    return () => { document.removeEventListener('visibilitychange', h); window.removeEventListener('online', h); };
+  }, []);
+
+  // Server mode: poll job status while it runs; the server keeps working even when this page is closed.
   useEffect(() => {
     if (relay || !job || !['queued', 'running'].includes(job.status)) return;
-    pollRef.current = setInterval(async () => {
-      try { const j = await api(`/api/jobs/${job.id}`); setJob(j); } catch (e) { setError(e.message); clearInterval(pollRef.current); }
-    }, 2500);
-    return () => clearInterval(pollRef.current);
+    let stopped = false;
+    const tick = async () => {
+      try { const j = await api(`/api/jobs/${job.id}`); if (!stopped) onServerView(j); }
+      catch (e) { if (e.status === 404) expireRun(); else setError(TRANSIENT.test(e.message) ? 'Connection lost; still trying to reach the server…' : e.message); }
+    };
+    tick();
+    const t = setInterval(tick, 2500);
+    return () => { stopped = true; clearInterval(t); };
   }, [job?.id, job?.status, relay]);
 
   useEffect(() => { if (job?.status === 'done') resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, [job?.status]);
 
+  // Whatever is on screen is what the device remembers (object URLs are never stored; the PDF itself is).
+  useEffect(() => {
+    const r = runRef.current;
+    if (!job || !r || r.id !== job.id || r.finished) return;
+    const view = { ...job, result: job.result ? { ...job.result, downloadUrl: String(job.result.downloadUrl || '').startsWith('blob:') ? null : job.result.downloadUrl || null } : null };
+    commitRun({ view, status: job.status }, { immediate: !['queued', 'running'].includes(job.status) });
+  }, [job]);
+
   const headers = accessCode ? { 'x-untold-access': accessCode } : {};
+
+  // ---- on-device persistence of the run on screen ----
+  function commitRun(patch, { immediate = false } = {}) {
+    const r = runRef.current;
+    if (!r) return;
+    r.record = { ...r.record, ...patch };
+    clearTimeout(saveTimer.current);
+    const flush = () => saveRun(r.record).then(() => refreshHistory()).catch((e) => console.warn('[store]', e));
+    if (immediate) flush(); else saveTimer.current = setTimeout(flush, 1500);
+  }
+  async function refreshHistory() { try { setHistory(await listRuns()); } catch { /* ignore */ } }
+
+  async function beginRun(view, runMode, extra) {
+    const record = { id: view.id, mode: runMode, createdAt: view.createdAt || Date.now(), status: view.status, text: text.trim(), title: summarise(text), view, ...extra };
+    runRef.current = { id: view.id, mode: runMode, record };
+    setMode(runMode);
+    setJob(view);
+    saveDraft('');
+    await saveRun(record).catch((e) => console.warn('[store]', e));
+    await setActiveRunId(view.id).catch(() => {});
+    refreshHistory();
+  }
+
+  /** The edition is rendered: keep the PDF on this device and show the download. */
+  async function finishRun(view, blob) {
+    const r = runRef.current;
+    if (!r || r.finished) return;
+    r.finished = true;
+    if (r.pdfUrl) URL.revokeObjectURL(r.pdfUrl);
+    r.pdfUrl = URL.createObjectURL(blob);
+    const summary = view.result?.summary || {};
+    const done = { ...view, result: { ...view.result, downloadUrl: r.pdfUrl, saved: true } };
+    setJob(done);
+    clearTimeout(saveTimer.current);
+    r.record = { ...r.record, view: { ...view, result: { ...view.result, downloadUrl: null } }, state: null, status: 'done', title: summary.person || r.record.title, summary, filename: view.result?.filename, pages: view.result?.pages, bytes: view.result?.bytes, pdf: blob, downloadUrl: null };
+    await saveRun(r.record).catch((e) => console.warn('[store]', e));
+    await setActiveRunId(null).catch(() => {});
+    releaseScreen();
+    refreshHistory();
+  }
+
+  function onServerView(j) {
+    const r = runRef.current;
+    if (!r || r.id !== j.id) return;
+    setJob((v) => (r.finished ? v : j));
+    if (j.status === 'done' && j.result?.downloadUrl && !r.finished && !r.fetching) {
+      r.fetching = true;
+      fetch(j.result.downloadUrl).then((res) => { if (!res.ok) throw new Error(`Download failed (${res.status})`); return res.blob(); })
+        .then((blob) => finishRun(j, blob))
+        .catch((e) => { r.fetching = false; setError(`The edition is ready but could not be saved to this device yet: ${e.message}`); })
+        .finally(() => { if (!r.finished) r.fetching = false; });
+    }
+  }
+
+  function expireRun() {
+    const r = runRef.current;
+    if (!r) return;
+    setJob((v) => v && ({ ...v, status: 'expired' }));
+    setActiveRunId(null).catch(() => {});
+  }
+
+  async function holdScreen() {
+    try { if ('wakeLock' in navigator && !wakeLock.current && document.visibilityState === 'visible') { wakeLock.current = await navigator.wakeLock.request('screen'); wakeLock.current.addEventListener('release', () => { wakeLock.current = null; }); } } catch { /* not granted */ }
+  }
+  function releaseScreen() { try { wakeLock.current?.release(); } catch { /* ignore */ } wakeLock.current = null; }
 
   async function submit(e) {
     e?.preventDefault();
@@ -133,21 +285,23 @@ export default function App() {
     if (text.trim().length < 3) { setError('Enter at least the person’s name.'); return; }
     setSubmitting(true);
     try {
-      if (accessCode) sessionStorage.setItem('untold-access', accessCode);
+      saveAccessCode(accessCode);
       const prepared = await Promise.all(files.map((f) => shrinkImage(f)));
-      if (relay) {
+      const runMode = health?.mode === 'relay' ? 'relay' : 'server';
+      if (runMode === 'relay') {
         // JSON rather than multipart: serverless hosts may pre-read the body stream. Files ride along as base64.
         const payload = { text: text.trim(), files: await Promise.all(prepared.map(async (f) => ({ name: f.name, type: f.type, size: f.size, dataBase64: await fileToBase64(f) }))) };
         const { view, state } = await api('/api/relay/start', { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(payload) });
         relayState.current = state;
-        setJob(view);
+        await beginRun({ ...view, status: 'running' }, 'relay', { state });
+        await holdScreen();
         runRelay(true);
       } else {
         const fd = new FormData();
         fd.append('text', text.trim());
         for (const f of prepared) fd.append('files', f);
         const j = await api('/api/jobs', { method: 'POST', body: fd, headers });
-        setJob(j);
+        await beginRun(j, 'server', { downloadUrl: null });
       }
     } catch (err) { setError(err.message); }
     finally { setSubmitting(false); }
@@ -161,48 +315,111 @@ export default function App() {
     try {
       for (;;) {
         const state = relayState.current;
-        if (!state) return;
+        const r = runRef.current;
+        if (!state || !r || r.mode !== 'relay') return;
         if (!force && !['queued', 'running'].includes(state.status)) return;
         force = false;
         const nextKey = Object.keys(state.stages).find((k) => state.stages[k].state !== 'done');
-        setJob((v) => v && ({ ...v, status: 'running', error: null, needsInput: null, stages: v.stages.map((s) => (s.key === nextKey ? { ...s, state: 'running', startedAt: Date.now(), note: '' } : s.state === 'failed' ? { ...s, state: 'running' } : s)) }));
+        if (!nextKey) return;
+        state.status = 'running';
+        setJob((v) => v && ({ ...v, status: 'running', error: null, needsInput: null, stages: v.stages.map((s) => (s.key === nextKey ? { ...s, state: 'running', startedAt: s.startedAt || Date.now(), note: state.stages[nextKey].llm ? s.note : '' } : s.state === 'failed' ? { ...s, state: 'running' } : s)) }));
+        commitRun({ state }, { immediate: true });
         const events = [...(state.events || [])];
         let out;
         try {
           out = await relayStep(state, headers, (ev) => {
             events.push(ev);
             setJob((v) => v && ({ ...v, events: events.slice(-40), updatedAt: Date.now() }));
+          }, (msg) => {
+            // The AI task's id (and later its result) is saved with the state: if this step is interrupted, the next
+            // attempt resumes the same task on the AI service instead of starting the stage again.
+            const ev = msg.event || {};
+            const st = state.stages[msg.stage || nextKey];
+            if (!st || typeof ev.key !== 'string') return;
+            st.llm = st.llm && typeof st.llm === 'object' ? st.llm : { pending: {}, completed: {}, startedAt: {} };
+            st.llm.pending ||= {}; st.llm.completed ||= {}; st.llm.startedAt ||= {};
+            if (ev.type === 'llm_pending' && ev.id) { st.llm.pending[ev.key] = ev.id; st.llm.startedAt[ev.key] = ev.startedAt || Date.now(); }
+            if (ev.type === 'llm_done' && ev.result) { delete st.llm.pending[ev.key]; st.llm.completed[ev.key] = ev.result; }
+            commitRun({ state }, { immediate: true });
           });
           networkRetries = 0;
         } catch (err) {
-          if (networkRetries++ < 2 && /connection dropped|Failed to fetch|NetworkError|load failed/i.test(err.message)) { await new Promise((r) => setTimeout(r, 3000 * networkRetries)); continue; }
-          setJob((v) => v && ({ ...v, status: 'failed', error: { stage: nextKey, message: err.message }, stages: v.stages.map((s) => (s.key === nextKey ? { ...s, state: 'failed' } : s)) }));
+          const transient = TRANSIENT.test(err.message) || (err.status >= 500 && err.status < 600);
+          if (transient && networkRetries++ < 4 && document.visibilityState === 'visible') { await new Promise((res) => setTimeout(res, 3000 * networkRetries)); continue; }
+          setJob((v) => v && ({ ...v, status: 'failed', error: { stage: nextKey, message: transient ? `${err.message} The research is saved on this device and continues automatically when the connection is back.` : err.message, transient }, stages: v.stages.map((s) => (s.key === nextKey ? { ...s, state: 'failed' } : s)) }));
+          commitRun({ state }, { immediate: true });
           return;
         }
         relayState.current = out.state;
         if (out.view.status === 'done' && out.state.result?.pdfBase64) {
-          if (pdfUrl.current) URL.revokeObjectURL(pdfUrl.current);
-          pdfUrl.current = pdfObjectUrl(out.state.result.pdfBase64);
-          out.state.result.pdfBase64 = null; // keep memory low; the Blob URL now holds the PDF
-          setJob({ ...out.view, result: { ...out.view.result, downloadUrl: pdfUrl.current } });
+          const blob = base64ToBlob(out.state.result.pdfBase64);
+          out.state.result.pdfBase64 = null; // keep memory low; the Blob now holds the PDF
+          await finishRun(out.view, blob);
           return;
         }
         setJob(out.view);
-        if (out.view.status !== 'running') return; // needs_input | failed | done without a PDF
+        commitRun({ state: out.state }, { immediate: true });
+        if (out.view.status !== 'running') { releaseScreen(); return; } // needs_input | failed | done without a PDF
       }
     } finally { relayBusy.current = false; }
   }
 
   async function retry() {
     setError('');
-    if (relay) { runRelay(true); return; }
-    try { const j = await api(`/api/jobs/${job.id}/retry`, { method: 'POST', headers }); setJob(j); } catch (err) { setError(err.message); }
+    if (relay) { await holdScreen(); runRelay(true); return; }
+    try { const j = await api(`/api/jobs/${job.id}/retry`, { method: 'POST', headers }); onServerView(j); }
+    catch (err) { if (err.status === 404) expireRun(); else setError(err.message); }
+  }
+
+  /** Bring a stored run back on screen: continue it if unfinished, otherwise show its result. */
+  function resumeRun(record) {
+    setError('');
+    runRef.current = { id: record.id, mode: record.mode, record };
+    setMode(record.mode);
+    setText(record.text || '');
+    if (record.status === 'done' && record.pdf) {
+      runRef.current.finished = true;
+      runRef.current.pdfUrl = URL.createObjectURL(record.pdf);
+      setJob({ ...record.view, status: 'done', result: { ...record.view?.result, filename: record.filename, pages: record.pages, bytes: record.bytes, summary: record.summary, downloadUrl: runRef.current.pdfUrl, saved: true } });
+      return;
+    }
+    const view = record.view || null;
+    if (record.mode === 'relay') {
+      relayState.current = record.state || null;
+      if (!record.state) { setJob(view && { ...view, status: 'failed', error: { stage: view.currentStage, message: 'The saved research state is incomplete; please start this request again.' } }); return; }
+      setJob(view);
+      setActiveRunId(record.id).catch(() => {});
+      if (['queued', 'running', 'failed'].includes(record.status)) { holdScreen(); runRelay(true); }
+    } else {
+      setJob(view);
+      setActiveRunId(record.id).catch(() => {});
+      // The polling effect takes over for a running job; a finished-but-unsaved one is fetched on the first poll result.
+      if (record.status === 'done') api(`/api/jobs/${record.id}`).then(onServerView).catch((e) => { if (e.status === 404) expireRun(); else setError(e.message); });
+    }
   }
 
   function reset() {
-    setJob(null); setError('');
+    clearTimeout(saveTimer.current);
+    const r = runRef.current;
+    if (r?.record && !r.finished) saveRun(r.record).catch(() => {});
+    setActiveRunId(null).catch(() => {});
+    releaseScreen();
+    setJob(null); setError(''); setMode(null);
     relayState.current = null;
-    if (pdfUrl.current) { URL.revokeObjectURL(pdfUrl.current); pdfUrl.current = null; }
+    if (r?.pdfUrl) URL.revokeObjectURL(r.pdfUrl);
+    runRef.current = null;
+    refreshHistory();
+  }
+
+  function reuse(record) {
+    setText(record.text || '');
+    setTimeout(() => { formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); document.getElementById('who')?.focus(); }, 0);
+  }
+
+  async function remove(record) {
+    if (UNFINISHED.has(record.status) && !window.confirm('Delete this unfinished research from this device?')) return;
+    await deleteRun(record.id).catch(() => {});
+    refreshHistory();
   }
 
   function onFiles(list) {
@@ -211,7 +428,7 @@ export default function App() {
   }
 
   const running = job && ['queued', 'running'].includes(job.status);
-  const stageIndex = job ? job.stages.findIndex((s) => s.state === 'running') : -1;
+  const eyebrow = !job ? '' : running ? 'Researching' : job.status === 'done' ? 'Edition ready' : job.status === 'needs_input' ? 'More information needed' : job.status === 'expired' ? 'No longer on the server' : 'Paused';
 
   return (
     <div className="shell">
@@ -221,7 +438,7 @@ export default function App() {
       </header>
 
       <main>
-        {!job && (
+        {!job && !restoring && (
           <section className="hero">
             <p className="eyebrow">Human storytelling research · Kochi</p>
             <h1>Every founder has a story the world hasn’t read yet.</h1>
@@ -232,8 +449,10 @@ export default function App() {
           </section>
         )}
 
-        {!job && (
-          <form className="card form" onSubmit={submit}>
+        {restoring && <p className="fine restoring">Opening your saved research…</p>}
+
+        {!job && !restoring && (
+          <form className="card form" onSubmit={submit} ref={formRef}>
             <label className="label" htmlFor="who">Who are we exploring?</label>
             <textarea id="who" value={text} onChange={(e) => setText(e.target.value)} placeholder={PLACEHOLDER} rows={9} maxLength={8000} />
             <div className="hint">Name required. Add company, website, Instagram / Facebook / LinkedIn links, location and any notes. Default geography: Kochi &amp; Kerala.</div>
@@ -276,16 +495,46 @@ export default function App() {
             </button>
             <p className="fine">
               UNTOLD BRAIN researches publicly accessible information only. Results are preliminary research for the UNTOLD PEOPLE
-              team, not a verified biography. Nothing you submit is stored beyond the research session.
+              team, not a verified biography. Your requests and finished editions are kept on this device only, so you can leave
+              while the research runs and come back to it. Nothing is stored on the server.
             </p>
           </form>
+        )}
+
+        {!job && !restoring && history.length > 0 && (
+          <section className="card history" aria-label="Previous editions">
+            <div className="history-head">
+              <p className="eyebrow">Previous editions</p>
+              <span className="fine">Stored on this device only</span>
+            </div>
+            <ul className="hist-list">
+              {history.map((r) => (
+                <li key={r.id} className={`hist ${r.status}`}>
+                  <div className="hist-main">
+                    <div className="hist-title">{r.title || summarise(r.text || '')}</div>
+                    <div className="hist-sub">
+                      {r.summary?.company ? `${r.summary.company} · ` : ''}{fmtDate(r.createdAt)}{r.pages ? ` · ${r.pages} pages` : ''}
+                      <span className={`chip ${r.status}`}>{STATUS_LABEL[r.status] || r.status}</span>
+                    </div>
+                  </div>
+                  <div className="hist-actions">
+                    {r.pdf && <button type="button" className="mini" onClick={() => downloadBlob(r.pdf, r.filename)}>PDF</button>}
+                    {r.pdf && canShareFiles && <button type="button" className="mini" onClick={() => shareBlob(r.pdf, r.filename, r.title)}>Share</button>}
+                    {UNFINISHED.has(r.status) && (r.mode !== 'relay' || r.state) && <button type="button" className="mini strong" onClick={() => resumeRun(r)}>{r.status === 'needs_input' ? 'Open' : 'Resume'}</button>}
+                    <button type="button" className="mini" onClick={() => reuse(r)}>Reuse</button>
+                    <button type="button" className="mini x" aria-label="Delete from this device" onClick={() => remove(r)}>×</button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
         )}
 
         {job && (
           <section className="card progress">
             <div className="progress-head">
               <div>
-                <p className="eyebrow">{running ? 'Researching' : job.status === 'done' ? 'Edition ready' : job.status === 'needs_input' ? 'More information needed' : 'Paused'}</p>
+                <p className="eyebrow">{eyebrow}</p>
                 <h2 className="prog-title">{job.result?.summary?.person || summarise(text)}</h2>
               </div>
               <div className="elapsed">{fmtTime((running ? now : job.updatedAt) - job.createdAt)}</div>
@@ -307,8 +556,8 @@ export default function App() {
               ))}
             </ol>
 
-            {running && !relay && <p className="fine">Deep research typically takes 6–12 minutes. Progress reflects real steps; nothing here is simulated. You can keep this page open on your phone.</p>}
-            {running && relay && <p className="fine">Deep research typically takes 6–12 minutes. Progress reflects real steps; nothing here is simulated. On this host your browser carries the research from step to step, so keep this tab open and your screen on until the edition is ready.</p>}
+            {running && !relay && <p className="fine">Deep research typically takes 6–12 minutes. Progress reflects real steps; nothing here is simulated. The research continues on the server even if you close this app; come back within two hours and the edition is saved to this device.</p>}
+            {running && relay && <p className="fine">Deep research typically takes 6–12 minutes. Progress reflects real steps; nothing here is simulated. On this host your browser carries the research from step to step. If you lock your phone or leave, the current AI task keeps running and the research picks up exactly where it stopped when you come back; your progress is saved on this device.</p>}
 
             {job.status === 'failed' && (
               <div className="panel fail">
@@ -319,6 +568,16 @@ export default function App() {
                   <button className="ghost" onClick={reset}>Edit the request</button>
                 </div>
                 {error && <div className="error">{error}</div>}
+              </div>
+            )}
+
+            {job.status === 'expired' && (
+              <div className="panel fail">
+                <h3>This research is no longer on the server</h3>
+                <p>The server keeps a run for about two hours. This one was not finished and saved to this device in time, so it has to be run again. Your request text is kept.</p>
+                <div className="row">
+                  <button className="cta" onClick={() => { reset(); }}>Run it again</button>
+                </div>
               </div>
             )}
 
@@ -338,7 +597,7 @@ export default function App() {
                 <textarea id="more" rows={6} value={text} onChange={(e) => setText(e.target.value)} />
                 {error && <div className="error">{error}</div>}
                 <div className="row">
-                  <button className="cta" onClick={() => { setJob(null); setTimeout(() => submit(), 0); }} disabled={submitting}>Generate UNTOLD again</button>
+                  <button className="cta" onClick={() => { const old = runRef.current?.record; reset(); if (old?.id) deleteRun(old.id).catch(() => {}); setTimeout(() => submit(), 0); }} disabled={submitting}>Generate UNTOLD again</button>
                   <button className="ghost" onClick={reset}>Back</button>
                 </div>
               </div>
@@ -347,28 +606,30 @@ export default function App() {
             {job.status === 'done' && job.result && (
               <div className="panel result" ref={resultRef}>
                 <p className="eyebrow">Your UNTOLD edition</p>
-                <h3 className="result-title">{job.result.summary.coverTitle}</h3>
+                <h3 className="result-title">{job.result.summary?.coverTitle}</h3>
                 <p className="result-sub">
-                  {job.result.summary.person}{job.result.summary.company ? ` · ${job.result.summary.company}` : ''}
+                  {job.result.summary?.person}{job.result.summary?.company ? ` · ${job.result.summary.company}` : ''}
                 </p>
                 <dl className="meta">
                   <div><dt>Pages</dt><dd>{job.result.pages}</dd></div>
-                  <div><dt>Public sources</dt><dd>{job.result.summary.sources}</dd></div>
-                  <div><dt>Directions</dt><dd>{job.result.summary.sufficientEvidence ? 'A vs B' : 'Flagged for review'}</dd></div>
-                  <div><dt>Recommended</dt><dd>{job.result.summary.recommendation}</dd></div>
+                  <div><dt>Public sources</dt><dd>{job.result.summary?.sources}</dd></div>
+                  <div><dt>Directions</dt><dd>{job.result.summary?.sufficientEvidence ? 'A vs B' : 'Flagged for review'}</dd></div>
+                  <div><dt>Recommended</dt><dd>{job.result.summary?.recommendation}</dd></div>
                 </dl>
-                {job.result.summary.sufficientEvidence && (
+                {job.result.summary?.sufficientEvidence && (
                   <ul className="dirs">
-                    {job.result.summary.directions.map((d, i) => <li key={i}><span className="letter">{i === 0 ? 'A' : 'B'}</span>{d}</li>)}
+                    {(job.result.summary.directions || []).map((d, i) => <li key={i}><span className="letter">{i === 0 ? 'A' : 'B'}</span>{d}</li>)}
                   </ul>
                 )}
-                {!job.result.summary.sufficientEvidence && <p className="warn">The editorial council found the public record too thin for two confident directions. The PDF flags this for human review.</p>}
-                <p className="fine">{job.result.summary.portrait ? 'Cover uses a photograph with documented provenance.' : 'No verified photograph of the person was found in the public record, so the cover is typographic.'} {job.result.summary.logo ? 'The company logo was extracted from its website.' : ''}</p>
+                {job.result.summary && !job.result.summary.sufficientEvidence && <p className="warn">The editorial council found the public record too thin for two confident directions. The PDF flags this for human review.</p>}
+                <p className="fine">{job.result.summary?.portrait ? 'Cover uses a photograph with documented provenance.' : 'No verified photograph of the person was found in the public record, so the cover is typographic.'} {job.result.summary?.logo ? 'The company logo was extracted from its website.' : ''}</p>
                 <div className="row">
-                  <a className="cta" href={job.result.downloadUrl} download={job.result.filename}>Download PDF</a>
+                  {job.result.downloadUrl && <a className="cta" href={job.result.downloadUrl} download={job.result.filename}>Download PDF</a>}
+                  {job.result.saved && canShareFiles && runRef.current?.record?.pdf && <button className="ghost" onClick={() => shareBlob(runRef.current.record.pdf, job.result.filename, job.result.summary?.coverTitle)}>Share / save to Files</button>}
                   <button className="ghost" onClick={reset}>Start another</button>
                 </div>
-                <p className="fine">{relay ? 'The PDF exists only in this browser tab: download it before you leave. Nothing was stored on the server.' : 'This download link is private to this session and expires in about two hours.'}</p>
+                {error && <div className="error">{error}</div>}
+                <p className="fine">{job.result.saved ? 'The PDF is saved on this device under “Previous editions”, so you can download it again later. Nothing was stored on the server.' : relay ? 'The PDF exists only in this browser tab: download it before you leave. Nothing was stored on the server.' : 'Saving the PDF to this device… the server link itself expires in about two hours.'}</p>
               </div>
             )}
 
@@ -398,12 +659,12 @@ export default function App() {
 }
 
 function summarise(text) {
-  const first = text.split(/\n|,/)[0]?.trim();
+  const first = (text || '').split(/\n|,/)[0]?.trim();
   return first && first.length < 60 ? first : 'Research in progress';
 }
 
 function liveMessage(job, key) {
-  const last = [...job.events].reverse().find((e) => e.message);
+  const last = [...(job.events || [])].reverse().find((e) => e.message);
   const defaults = {
     identity: 'Matching the request to one real person…',
     research: 'Searching public sources and reading what they say…',
