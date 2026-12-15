@@ -7,8 +7,9 @@ It researches the public record, analyses the person's business and regional con
 directions and produces one premium editorial PDF (8–9 pages, A4) for immediate download.
 
 v0.2 adds what a team needs day to day: a shared **passkey**, a **history dashboard** of everyone researched, runs that
-continue **in the background** (close the tab, lock the phone), and three depths: **Snapshot** (about a minute: who this
-is, with sourced facts), **Brief** (5–8 minutes) and **Full edition** (12–16 minutes). "Go deeper" upgrades a snapshot
+continue **in the background** (close the tab, lock the phone), and three depths: **Snapshot** (about a minute, on the fast model: a plain
+summary of who this is, sourced facts, and an honest read of their potential to build a 5,000+ follower public profile
+from their current role), **Brief** (5–8 minutes) and **Full edition** (12–16 minutes). "Go deeper" upgrades a snapshot
 or brief without repeating the identity work.
 
 ## How it works
@@ -139,7 +140,7 @@ each stage can be moved behind its own function later.
 
 See `.env.example`. Required in production: `OPENAI_API_KEY`, `UNTOLD_PASSKEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`.
 Notable: `UNTOLD_CHAIN` (`inline` | `http`), `UNTOLD_STAGE_BUDGET_SECONDS`, `UNTOLD_MAX_CONCURRENT_JOBS`,
-`UNTOLD_MODEL` / `UNTOLD_FAST_MODEL`, `UNTOLD_UPLOAD_MAX_MB`, `UNTOLD_REQUEST_MAX_MB`, `CHROMIUM_PATH`.
+`UNTOLD_MODEL` / `UNTOLD_FAST_MODEL` / `UNTOLD_SNAPSHOT_MODEL` (the Snapshot tier's model, default the fast model), `UNTOLD_UPLOAD_MAX_MB`, `UNTOLD_REQUEST_MAX_MB`, `CHROMIUM_PATH`.
 
 ## Scope
 

@@ -157,3 +157,15 @@ textarea::placeholder { color: var(--muted); }
 .links li { padding: 4px 0; }
 .ghost.danger { border-color: var(--rule); color: var(--muted); }
 .actions h4 { margin-top: 0; }
+
+/* snapshot summary */
+.snap-summary { font-size: 1.08rem; line-height: 1.6; margin: 8px 0 6px; }
+.potential { margin: 14px 0; padding: 14px 16px; border: 1px solid var(--rule); border-radius: 10px; background: rgba(255,255,255,0.45); }
+.potential-head { display: flex; align-items: center; gap: 10px; font-size: 0.78rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink-2); margin-bottom: 6px; }
+.potential p { margin: 6px 0; line-height: 1.5; font-size: 0.95rem; }
+.verdict { margin: 14px 0 4px; line-height: 1.5; }
+.badge[class*="potential-"] { max-width: none; white-space: nowrap; }
+.badge.potential-strong { background: #1f5c3a; color: #fff; }
+.badge.potential-promising { background: #7a4d12; color: #fff; }
+.badge.potential-limited { background: #6b6b6b; color: #fff; }
+.badge.potential-unclear { background: transparent; color: var(--ink-2); border: 1px solid var(--rule); }

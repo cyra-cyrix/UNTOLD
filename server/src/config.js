@@ -18,6 +18,8 @@ export const config = {
   // Reasoning-heavy roles (research, debate) and lighter roles (identity parsing, vision checks).
   model: env.UNTOLD_MODEL || 'gpt-5.4',
   fastModel: env.UNTOLD_FAST_MODEL || 'gpt-5.4-mini',
+  // The one-minute Snapshot tier (identity + summary) runs on the fast model unless overridden.
+  snapshotModel: env.UNTOLD_SNAPSHOT_MODEL || env.UNTOLD_FAST_MODEL || 'gpt-5.4-mini',
   // Shared team passkey. Required in production; a development default keeps local runs simple.
   passkey: env.UNTOLD_PASSKEY || (production ? '' : 'untold-dev'),
   // Signs session cookies and internal chain calls. Defaults to the passkey.

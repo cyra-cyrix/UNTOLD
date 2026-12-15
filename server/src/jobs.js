@@ -13,11 +13,13 @@ export const STAGES = [
   { key: 'creative', label: 'Developing visual identity' },
   { key: 'pdf', label: 'Generating the final PDF' },
 ];
-export const STAGE_LABEL = Object.fromEntries(STAGES.map((s) => [s.key, s.label]));
+/** Snapshot-only stage: a plain summary and a public-profile potential read, written after identity is confirmed. */
+export const SNAPSHOT_STAGE = { key: 'snapshot', label: 'Writing the snapshot' };
+export const STAGE_LABEL = Object.fromEntries([...STAGES, SNAPSHOT_STAGE].map((s) => [s.key, s.label]));
 
-/** Which stages each tier runs. Snapshot answers "who is this" in about a minute; brief and full produce the edition. */
+/** Which stages each tier runs. Snapshot answers "who is this, and is there a public profile here" in about a minute; brief and full produce the edition. */
 export const TIER_STAGES = {
-  snapshot: ['identity'],
+  snapshot: ['identity', 'snapshot'],
   brief: STAGES.map((s) => s.key),
   full: STAGES.map((s) => s.key),
 };

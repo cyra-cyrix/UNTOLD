@@ -5,6 +5,7 @@ import { STAGES, addEvent, jobDir } from './jobs.js';
 import { config } from './config.js';
 import { withLLMContext } from './llm.js';
 import { resolveIdentity } from './roles/identity.js';
+import { writeSnapshot } from './roles/snapshot.js';
 import { investigate } from './roles/researcher.js';
 import { analyseBusiness } from './roles/analyst.js';
 import { detectStories } from './roles/detective.js';
@@ -47,6 +48,13 @@ const stageRunners = {
     }
     setStage(job, 'identity', 'done', `${name} — ${identity.person.role || ''}${identity.person.company ? ', ' + identity.person.company : ''} (confidence ${Math.round(identity.confidence * 100)}%)`);
     onEvent({ type: 'info', message: `Identified ${name}${identity.person.company ? ` of ${identity.person.company}` : ''}` });
+    return true;
+  },
+  snapshot: async (job, onEvent) => {
+    const snap = await writeSnapshot(job.ctx, onEvent);
+    job.ctx.snapshot = snap;
+    setStage(job, 'snapshot', 'done', `Public-profile potential: ${snap.profile_potential.rating} · ${snap.public_presence.filter((p) => p.status === 'found').length} public profiles found`);
+    onEvent({ type: 'info', message: `Snapshot written — ${snap.verdict}` });
     return true;
   },
   research: async (job, onEvent) => {

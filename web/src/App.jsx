@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 
 const TIERS = [
-  { key: 'snapshot', name: 'Snapshot', time: 'about 1 minute', blurb: 'Who this is: identity, role, company and a handful of sourced facts. No PDF.' },
+  { key: 'snapshot', name: 'Snapshot', time: 'about 1 minute', blurb: 'Who this is in plain words, plus an honest read of their potential for a 5,000+ follower public profile. No PDF.' },
   { key: 'brief', name: 'Brief', time: '5–8 minutes', blurb: 'Lighter research, two narrative directions and the edition PDF.' },
   { key: 'full', name: 'Full edition', time: '12–16 minutes', blurb: 'Deep research across all public sources, the editorial debate and the premium PDF.' },
 ];
@@ -143,6 +143,12 @@ function Login({ onDone }) {
 }
 
 // ---------------------------------------------------------------- dashboard
+const POTENTIAL_LABEL = { strong: 'Strong potential', promising: 'Promising', limited: 'Limited', unclear: 'Unclear' };
+function PotentialBadge({ rating }) {
+  if (!rating) return null;
+  return <span className={`badge potential-${rating}`}>{POTENTIAL_LABEL[rating] || rating}</span>;
+}
+
 function StatusBadge({ run }) {
   const map = { queued: 'Queued', running: run.currentStageLabel || 'Running', needs_input: 'Needs details', failed: 'Paused', done: 'Ready' };
   return <span className={`badge ${run.status}`}>{map[run.status] || run.status}</span>;
@@ -177,6 +183,7 @@ function Dashboard() {
                 <div className="list-name">{r.person || r.summary?.person || 'Identifying…'}</div>
                 <div className="list-sub">{[r.summary?.role, r.company].filter(Boolean).join(' · ') || '—'}</div>
                 {r.summary?.directions?.length > 0 && <div className="list-dirs">{r.summary.directions.join('  ·  ')}</div>}
+                {r.summary?.snapshot && <div className="list-dirs"><PotentialBadge rating={r.summary.snapshot.profile_potential?.rating} /> {r.summary.snapshot.verdict}</div>}
               </div>
               <div className="list-side">
                 <StatusBadge run={r} />
@@ -337,11 +344,27 @@ function RunDetail({ id }) {
       {run.status === 'done' && run.tier === 'snapshot' && (
         <div className="panel result">
           <p className="eyebrow">Snapshot · {Math.round((s.confidence || 0) * 100)}% identity confidence</p>
-          {s.headlineFacts?.length > 0 ? (
-            <ol className="facts">{s.headlineFacts.map((f, i) => <li key={i}>{f.statement} {f.source_url && <a href={f.source_url} target="_blank" rel="noreferrer noopener">source</a>}</li>)}</ol>
-          ) : <p className="fine">No sourced headline facts were returned for this snapshot.</p>}
+          {s.snapshot ? (
+            <>
+              <p className="snap-summary">{s.snapshot.summary}</p>
+              {s.snapshot.role_in_society && <p className="fine">{s.snapshot.role_in_society}</p>}
+              <div className="potential">
+                <div className="potential-head"><PotentialBadge rating={s.snapshot.profile_potential?.rating} /><span>Public-profile potential (5,000+ followers)</span></div>
+                <p>{s.snapshot.profile_potential?.reasoning}</p>
+                {s.snapshot.profile_potential?.first_five_thousand && <p><b>The first 5,000:</b> {s.snapshot.profile_potential.first_five_thousand}</p>}
+                {s.snapshot.profile_potential?.reach_drivers?.length > 0 && (<><h4>What works for them</h4><ul>{s.snapshot.profile_potential.reach_drivers.map((x, i) => <li key={i}>{x}</li>)}</ul></>)}
+                {s.snapshot.profile_potential?.obstacles?.length > 0 && (<><h4>Obstacles</h4><ul>{s.snapshot.profile_potential.obstacles.map((x, i) => <li key={i}>{x}</li>)}</ul></>)}
+              </div>
+              {s.snapshot.content_angles?.length > 0 && (<><h4>Content angles (creative ideas)</h4><ul>{s.snapshot.content_angles.map((x, i) => <li key={i}>{x}</li>)}</ul></>)}
+              {s.snapshot.public_presence?.length > 0 && (<><h4>Public presence</h4><ul className="links">{s.snapshot.public_presence.map((p, i) => <li key={i}>{p.status === 'found' && p.url ? <a href={p.url} target="_blank" rel="noreferrer noopener">{p.platform}</a> : <span>{p.platform}</span>} <span className="fine">{p.status === 'found' ? '' : p.status === 'not_found' ? 'not found · ' : 'unclear · '}{p.note}</span></li>)}</ul></>)}
+              <p className="verdict"><b>Verdict:</b> {s.snapshot.verdict}</p>
+              {s.snapshot.caveats?.length > 0 && (<><h4>Caveats</h4><ul>{s.snapshot.caveats.map((x, i) => <li key={i}>{x}</li>)}</ul></>)}
+            </>
+          ) : <p className="fine">The summary step did not return; the sourced facts below still stand.</p>}
+          {s.headlineFacts?.length > 0 && (<><h4>Sourced facts</h4><ol className="facts">{s.headlineFacts.map((f, i) => <li key={i}>{f.statement} {f.source_url && <a href={f.source_url} target="_blank" rel="noreferrer noopener">source</a>}</li>)}</ol></>)}
           {s.publicProfiles?.length > 0 && (<><h4>Public profiles</h4><ul className="links">{s.publicProfiles.map((p, i) => <li key={i}><a href={p.url} target="_blank" rel="noreferrer noopener">{p.platform}</a> <span className="fine">{p.note}</span></li>)}</ul></>)}
           {s.keySources?.length > 0 && (<><h4>Key sources</h4><ul className="links">{s.keySources.map((p, i) => <li key={i}><a href={p.url} target="_blank" rel="noreferrer noopener">{p.title || p.url}</a></li>)}</ul></>)}
+          <p className="fine">Preliminary research from public information, not a verified biography. Potential ratings are interpretation.</p>
         </div>
       )}
 

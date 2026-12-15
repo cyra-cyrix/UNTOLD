@@ -26,10 +26,11 @@ const schema = obj({
 
 export async function resolveIdentity(ctx, onEvent) {
   const { raw, region, uploads } = ctx.input;
+  const quick = ctx.depth === 'snapshot';
   const instructions = `You are the identity-resolution step of UNTOLD BRAIN, an internal research tool used by UNTOLD PEOPLE (Kochi, Kerala, India) to research business founders and professionals from public information.
 Your only job: work out exactly which real person the request refers to, using the supplied text and a few targeted web searches (company site, LinkedIn public page title, news). Default geography when the request is silent: ${region}.
 Rules:
-- Use web search sparingly (2–5 searches) to confirm the match. Do not research the life story yet.
+- Use web search sparingly (${quick ? '1–3' : '2–5'} searches) to confirm the match. Do not research the life story yet.${quick ? ' Speed matters: this is the one-minute snapshot, so stop searching as soon as the match is clear.' : ''}
 - If the name is common and the input lacks a company, city or URL that pins it down, return status "ambiguous" with candidates and precise questions_for_user.
 - If there is no usable identity (e.g. only a first name, or gibberish), return "insufficient".
 - Never guess. A wrong match would produce a misleading report about the wrong human being.
@@ -44,7 +45,7 @@ ${INTEGRITY_RULES}`;
     instructions,
     input,
     webSearch: true,
-    model: config.model,
+    model: quick ? config.snapshotModel : config.model,
     reasoning: 'low',
     onEvent,
   });
