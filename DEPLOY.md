@@ -13,8 +13,8 @@ Runs are processed in the background as a chain of short function invocations; h
 2. If the code is not on `main` yet: after the first deploy go to **Settings → Git → Production Branch** and set
    `claude/untold-brain-mvp-db56i1`, then **Deployments → Redeploy**.
 3. **Settings → Environment Variables** (all required): `OPENAI_API_KEY`; `UNTOLD_PASSKEY` (the team passkey everyone
-   signs in with); `SUPABASE_URL` = `https://viqcgdtkkxdeynvkrkgt.supabase.co`; `SUPABASE_SERVICE_KEY` = the secret key
-   from Supabase → project `untold-brain` → Project Settings → API Keys (starts with `sb_secret_`; the legacy
+   signs in with); `SUPABASE_URL` = `https://nbqrhjajkpgwsmzhyqrf.supabase.co`; `SUPABASE_SERVICE_KEY` = the secret key
+   from Supabase → project `Ai---Interview` (organization CYRA) → Project Settings → API Keys (starts with `sb_secret_`; the legacy
    `service_role` JWT also works). Redeploy after changing variables.
 4. **Settings → Functions**: Fluid compute must be on (default). Pro plan: raise `maxDuration` in `vercel.json` to 800.
 5. Check `https://<project>.vercel.app/api/health` → `"ok":true`, `"store":"supabase"`, `"passkeyConfigured":true`,

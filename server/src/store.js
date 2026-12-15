@@ -4,7 +4,9 @@ import { config } from './config.js';
 import { netFetch } from './net.js';
 
 const LIST_COLUMNS = 'id,created_at,updated_at,tier,status,current_stage,person_name,company,location,summary,pdf_path,step_started_at,error';
-const BUCKET = 'untold-pdfs';
+const BUCKET = process.env.SUPABASE_BUCKET || 'untold-pdfs';
+// Prefixed so UNTOLD can share a Supabase project with other apps.
+const TABLE = process.env.SUPABASE_TABLE || 'untold_runs';
 
 function supabaseStore() {
   const base = config.supabaseUrl;
@@ -32,17 +34,17 @@ function supabaseStore() {
   const one = (rows) => (Array.isArray(rows) && rows.length ? rows[0] : null);
   return {
     kind: 'supabase',
-    insert: async (run) => one(await rest('POST', '/rest/v1/runs', { body: run, prefer: 'return=representation' })),
-    get: async (id) => one(await rest('GET', `/rest/v1/runs?id=eq.${enc(id)}&select=*`)),
-    update: async (id, patch) => one(await rest('PATCH', `/rest/v1/runs?id=eq.${enc(id)}`, { body: patch, prefer: 'return=representation' })),
+    insert: async (run) => one(await rest('POST', '/rest/v1/${TABLE}', { body: run, prefer: 'return=representation' })),
+    get: async (id) => one(await rest('GET', `/rest/v1/${TABLE}?id=eq.${enc(id)}&select=*`)),
+    update: async (id, patch) => one(await rest('PATCH', `/rest/v1/${TABLE}?id=eq.${enc(id)}`, { body: patch, prefer: 'return=representation' })),
     claim: async (id, staleMs) => {
       const cutoff = new Date(Date.now() - staleMs).toISOString();
-      const q = `/rest/v1/runs?id=eq.${enc(id)}&status=in.(queued,running)&or=(step_started_at.is.null,step_started_at.lt.${enc(cutoff)})`;
+      const q = `/rest/v1/${TABLE}?id=eq.${enc(id)}&status=in.(queued,running)&or=(step_started_at.is.null,step_started_at.lt.${enc(cutoff)})`;
       return one(await rest('PATCH', q, { body: { step_started_at: new Date().toISOString() }, prefer: 'return=representation' }));
     },
-    list: async ({ limit = 200 } = {}) => (await rest('GET', `/rest/v1/runs?select=${LIST_COLUMNS}&order=created_at.desc&limit=${limit}`)) || [],
-    active: async () => (await rest('GET', `/rest/v1/runs?select=${LIST_COLUMNS}&status=in.(queued,running)&order=created_at.asc`)) || [],
-    remove: async (id) => { await rest('DELETE', `/rest/v1/runs?id=eq.${enc(id)}`); },
+    list: async ({ limit = 200 } = {}) => (await rest('GET', `/rest/v1/${TABLE}?select=${LIST_COLUMNS}&order=created_at.desc&limit=${limit}`)) || [],
+    active: async () => (await rest('GET', `/rest/v1/${TABLE}?select=${LIST_COLUMNS}&status=in.(queued,running)&order=created_at.asc`)) || [],
+    remove: async (id) => { await rest('DELETE', `/rest/v1/${TABLE}?id=eq.${enc(id)}`); },
     putPdf: async (path, buffer) => { await rest('POST', `/storage/v1/object/${BUCKET}/${objPath(path)}`, { body: buffer, raw: true, extraHeaders: { 'content-type': 'application/pdf', 'x-upsert': 'true' } }); },
     getPdf: async (path) => {
       const res = await netFetch(`${base}/storage/v1/object/${BUCKET}/${objPath(path)}`, { headers: headers() });

@@ -42,7 +42,7 @@ api/index.mjs              Vercel Functions entry (waitUntil keeps background st
 stage, saves, and schedules the next step: in-process on a long-lived server (`UNTOLD_CHAIN=inline`), or through an
 internal HTTP call back into the app on Vercel (`http`), where one invocation may only last a few minutes. Long OpenAI
 calls run in the Responses API's background mode and are suspended/resumed across steps. A watchdog, triggered when the
-dashboard polls, restarts anything that stalls. State lives in Supabase (`runs` table + `untold-pdfs` bucket).
+dashboard polls, restarts anything that stalls. State lives in Supabase (`untold_runs` table + `untold-pdfs` bucket; the project can be shared with other apps).
 
 Each role is a separate module with its own prompt and strict JSON schema so it can later become an independent agent.
 
@@ -104,7 +104,7 @@ cd server && OPENAI_API_KEY=... UNTOLD_DEBUG=1 node bin/run-cli.js "Jose Dominic
    `SUPABASE_SERVICE_KEY` (Supabase → Project Settings → API keys → secret key). Redeploy after changing them.
 3. **Fluid compute** must be on (Settings → Functions; default for new projects). On a Pro plan raise `maxDuration` in
    `vercel.json` to 800 and `UNTOLD_STAGE_BUDGET_SECONDS` to 780 for fewer step hand-overs.
-4. Supabase schema: `supabase/migrations/20261214_untold_runs.sql` (already applied to the `untold-brain` project).
+4. Supabase schema: `supabase/migrations/20261214_untold_runs.sql` (applied to the shared CYRA project `Ai---Interview`; the table is `untold_runs`).
 
 Limits on this host: uploads about 3 MB per run (photographs are downscaled in the browser first), and the function has
 no scheduler, so a stalled run is restarted the next time someone opens the dashboard.
