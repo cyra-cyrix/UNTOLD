@@ -34,7 +34,7 @@ function supabaseStore() {
   const one = (rows) => (Array.isArray(rows) && rows.length ? rows[0] : null);
   return {
     kind: 'supabase',
-    insert: async (run) => one(await rest('POST', '/rest/v1/${TABLE}', { body: run, prefer: 'return=representation' })),
+    insert: async (run) => one(await rest('POST', `/rest/v1/${TABLE}`, { body: run, prefer: 'return=representation' })),
     get: async (id) => one(await rest('GET', `/rest/v1/${TABLE}?id=eq.${enc(id)}&select=*`)),
     update: async (id, patch) => one(await rest('PATCH', `/rest/v1/${TABLE}?id=eq.${enc(id)}`, { body: patch, prefer: 'return=representation' })),
     claim: async (id, staleMs) => {
