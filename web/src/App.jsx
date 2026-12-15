@@ -1,14 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 
-const STAGE_LABELS = [
-  'Understanding identity',
-  'Researching public information',
-  'Analysing business and industry',
-  'Discovering storytelling opportunities',
-  'Debating narrative directions',
-  'Developing visual identity',
-  'Generating the final PDF',
+const TIERS = [
+  { key: 'snapshot', name: 'Snapshot', time: 'about 1 minute', blurb: 'Who this is: identity, role, company and a handful of sourced facts. No PDF.' },
+  { key: 'brief', name: 'Brief', time: '5–8 minutes', blurb: 'Lighter research, two narrative directions and the edition PDF.' },
+  { key: 'full', name: 'Full edition', time: '12–16 minutes', blurb: 'Deep research across all public sources, the editorial debate and the premium PDF.' },
 ];
+const TIER_NAME = Object.fromEntries(TIERS.map((t) => [t.key, t.name]));
 
 const PLACEHOLDER = `Paste everything you have. For example:
 
@@ -20,15 +17,33 @@ Instagram: @…
 Notes: founder of a responsible-tourism hotel group; spoke at …`;
 
 async function api(path, opts = {}) {
-  const res = await fetch(path, opts);
+  const res = await fetch(path, { credentials: 'same-origin', ...opts });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  if (!res.ok) { const e = new Error(data.error || `Request failed (${res.status})`); e.status = res.status; throw e; }
   return data;
 }
+const postJson = (path, body) => api(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
 function fmtTime(ms) {
   const s = Math.max(0, Math.round(ms / 1000));
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
+}
+function fmtDate(ts) {
+  const d = new Date(ts);
+  return d.toLocaleDateString([], { day: 'numeric', month: 'short' }) + ' · ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+const navigate = (hash) => { location.hash = hash; };
+function useRoute() {
+  const parse = () => {
+    const h = location.hash.replace(/^#/, '') || '/';
+    const m = h.match(/^\/run\/([a-f0-9]{32})$/);
+    if (m) return { name: 'run', id: m[1] };
+    if (h === '/new') return { name: 'new' };
+    return { name: 'home' };
+  };
+  const [route, setRoute] = useState(parse);
+  useEffect(() => { const f = () => setRoute(parse()); addEventListener('hashchange', f); return () => removeEventListener('hashchange', f); }, []);
+  return route;
 }
 
 /** Large photographs are downscaled in the browser before upload (max 1600 px). Logos and small files are untouched. */
@@ -47,38 +62,6 @@ async function shrinkImage(file, maxDim = 1600, quality = 0.85) {
     return new File([blob], file.name, { type, lastModified: file.lastModified });
   } catch { return file; }
 }
-
-/**
- * Relay mode: run ONE stage. The server streams NDJSON progress lines and ends with {type:'done', view, state}.
- * Resolves to that final message; throws if the connection drops first (the caller may simply call again).
- */
-async function relayStep(state, headers, onEvent) {
-  const res = await fetch('/api/relay/step', { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ state }) });
-  if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.error || `Request failed (${res.status})`); }
-  const reader = res.body.getReader();
-  const dec = new TextDecoder();
-  let buf = '';
-  let done = null;
-  for (;;) {
-    const { value, done: eof } = await reader.read();
-    if (eof) break;
-    buf += dec.decode(value, { stream: true });
-    let i;
-    while ((i = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, i).trim();
-      buf = buf.slice(i + 1);
-      if (!line) continue;
-      let msg;
-      try { msg = JSON.parse(line); } catch { continue; }
-      if (msg.type === 'event') onEvent(msg.event);
-      else if (msg.type === 'done') done = msg;
-      else if (msg.type === 'error') throw new Error(msg.error);
-    }
-  }
-  if (!done) throw new Error('The connection dropped before this step finished. Retry to continue from the same step.');
-  return done;
-}
-
 function fileToBase64(file) {
   return new Promise((resolve, reject) => {
     const r = new FileReader();
@@ -88,305 +71,39 @@ function fileToBase64(file) {
   });
 }
 
-function pdfObjectUrl(base64) {
-  const bin = atob(base64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
-}
-
+// ---------------------------------------------------------------- shell
 export default function App() {
   const [health, setHealth] = useState(null);
-  const [text, setText] = useState('');
-  const [files, setFiles] = useState([]);
-  const [accessCode, setAccessCode] = useState(() => sessionStorage.getItem('untold-access') || '');
-  const [job, setJob] = useState(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState('');
-  const [now, setNow] = useState(Date.now());
-  const pollRef = useRef(null);
-  const resultRef = useRef(null);
-  const relayState = useRef(null); // relay mode: the opaque research state carried between steps
-  const relayBusy = useRef(false);
-  const pdfUrl = useRef(null);
-  const relay = health?.mode === 'relay';
+  const route = useRoute();
+  const refresh = () => api('/api/health').then(setHealth).catch(() => setHealth({ ok: false }));
+  useEffect(() => { refresh(); }, []);
 
-  useEffect(() => { api('/api/health').then(setHealth).catch(() => setHealth({ ok: false })); }, []);
-  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
-
-  // Poll job status while it runs.
-  useEffect(() => {
-    if (relay || !job || !['queued', 'running'].includes(job.status)) return;
-    pollRef.current = setInterval(async () => {
-      try { const j = await api(`/api/jobs/${job.id}`); setJob(j); } catch (e) { setError(e.message); clearInterval(pollRef.current); }
-    }, 2500);
-    return () => clearInterval(pollRef.current);
-  }, [job?.id, job?.status, relay]);
-
-  useEffect(() => { if (job?.status === 'done') resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, [job?.status]);
-
-  const headers = accessCode ? { 'x-untold-access': accessCode } : {};
-
-  async function submit(e) {
-    e?.preventDefault();
-    setError('');
-    if (text.trim().length < 3) { setError('Enter at least the person’s name.'); return; }
-    setSubmitting(true);
-    try {
-      if (accessCode) sessionStorage.setItem('untold-access', accessCode);
-      const prepared = await Promise.all(files.map((f) => shrinkImage(f)));
-      if (relay) {
-        // JSON rather than multipart: serverless hosts may pre-read the body stream. Files ride along as base64.
-        const payload = { text: text.trim(), files: await Promise.all(prepared.map(async (f) => ({ name: f.name, type: f.type, size: f.size, dataBase64: await fileToBase64(f) }))) };
-        const { view, state } = await api('/api/relay/start', { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(payload) });
-        relayState.current = state;
-        setJob(view);
-        runRelay(true);
-      } else {
-        const fd = new FormData();
-        fd.append('text', text.trim());
-        for (const f of prepared) fd.append('files', f);
-        const j = await api('/api/jobs', { method: 'POST', body: fd, headers });
-        setJob(j);
-      }
-    } catch (err) { setError(err.message); }
-    finally { setSubmitting(false); }
-  }
-
-  /** Relay mode driver: one request per stage until the edition is done, more input is needed, or a stage fails. */
-  async function runRelay(force = false) {
-    if (relayBusy.current) return;
-    relayBusy.current = true;
-    let networkRetries = 0;
-    try {
-      for (;;) {
-        const state = relayState.current;
-        if (!state) return;
-        if (!force && !['queued', 'running'].includes(state.status)) return;
-        force = false;
-        const nextKey = Object.keys(state.stages).find((k) => state.stages[k].state !== 'done');
-        setJob((v) => v && ({ ...v, status: 'running', error: null, needsInput: null, stages: v.stages.map((s) => (s.key === nextKey ? { ...s, state: 'running', startedAt: Date.now(), note: '' } : s.state === 'failed' ? { ...s, state: 'running' } : s)) }));
-        const events = [...(state.events || [])];
-        let out;
-        try {
-          out = await relayStep(state, headers, (ev) => {
-            events.push(ev);
-            setJob((v) => v && ({ ...v, events: events.slice(-40), updatedAt: Date.now() }));
-          });
-          networkRetries = 0;
-        } catch (err) {
-          if (networkRetries++ < 2 && /connection dropped|Failed to fetch|NetworkError|load failed/i.test(err.message)) { await new Promise((r) => setTimeout(r, 3000 * networkRetries)); continue; }
-          setJob((v) => v && ({ ...v, status: 'failed', error: { stage: nextKey, message: err.message }, stages: v.stages.map((s) => (s.key === nextKey ? { ...s, state: 'failed' } : s)) }));
-          return;
-        }
-        relayState.current = out.state;
-        if (out.view.status === 'done' && out.state.result?.pdfBase64) {
-          if (pdfUrl.current) URL.revokeObjectURL(pdfUrl.current);
-          pdfUrl.current = pdfObjectUrl(out.state.result.pdfBase64);
-          out.state.result.pdfBase64 = null; // keep memory low; the Blob URL now holds the PDF
-          setJob({ ...out.view, result: { ...out.view.result, downloadUrl: pdfUrl.current } });
-          return;
-        }
-        setJob(out.view);
-        if (out.view.status !== 'running') return; // needs_input | failed | done without a PDF
-      }
-    } finally { relayBusy.current = false; }
-  }
-
-  async function retry() {
-    setError('');
-    if (relay) { runRelay(true); return; }
-    try { const j = await api(`/api/jobs/${job.id}/retry`, { method: 'POST', headers }); setJob(j); } catch (err) { setError(err.message); }
-  }
-
-  function reset() {
-    setJob(null); setError('');
-    relayState.current = null;
-    if (pdfUrl.current) { URL.revokeObjectURL(pdfUrl.current); pdfUrl.current = null; }
-  }
-
-  function onFiles(list) {
-    const next = [...files, ...Array.from(list)].slice(0, 6);
-    setFiles(next);
-  }
-
-  const running = job && ['queued', 'running'].includes(job.status);
-  const stageIndex = job ? job.stages.findIndex((s) => s.state === 'running') : -1;
+  const signOut = async () => { await postJson('/api/auth/logout', {}).catch(() => {}); navigate('/'); refresh(); };
 
   return (
     <div className="shell">
       <header className="masthead">
-        <div className="wordmark">UNTOLD <em>PEOPLE</em></div>
-        <div className="masthead-right">UNTOLD BRAIN <span className="ver">v0.1</span></div>
+        <a className="wordmark" href="#/" onClick={(e) => { e.preventDefault(); navigate('/'); }}>UNTOLD <em>PEOPLE</em></a>
+        <div className="masthead-right">
+          {health?.authenticated ? (
+            <nav className="nav">
+              <a href="#/" className={route.name === 'home' ? 'on' : ''}>History</a>
+              <a href="#/new" className={route.name === 'new' ? 'on' : ''}>New research</a>
+              <button type="button" onClick={signOut}>Sign out</button>
+            </nav>
+          ) : <span>UNTOLD BRAIN <span className="ver">v0.2</span></span>}
+        </div>
       </header>
 
       <main>
-        {!job && (
-          <section className="hero">
-            <p className="eyebrow">Human storytelling research · Kochi</p>
-            <h1>Every founder has a story the world hasn’t read yet.</h1>
-            <p className="lede">
-              Enter a person’s name and whatever you know about them. UNTOLD BRAIN researches the public record, debates two
-              competing storytelling directions and composes one editorial PDF.
-            </p>
-          </section>
-        )}
-
-        {!job && (
-          <form className="card form" onSubmit={submit}>
-            <label className="label" htmlFor="who">Who are we exploring?</label>
-            <textarea id="who" value={text} onChange={(e) => setText(e.target.value)} placeholder={PLACEHOLDER} rows={9} maxLength={8000} />
-            <div className="hint">Name required. Add company, website, Instagram / Facebook / LinkedIn links, location and any notes. Default geography: Kochi &amp; Kerala.</div>
-
-            <div
-              className="drop"
-              onDragOver={(e) => { e.preventDefault(); e.currentTarget.classList.add('over'); }}
-              onDragLeave={(e) => e.currentTarget.classList.remove('over')}
-              onDrop={(e) => { e.preventDefault(); e.currentTarget.classList.remove('over'); onFiles(e.dataTransfer.files); }}
-            >
-              <input id="files" type="file" multiple accept="image/*,.pdf,.txt,.md" onChange={(e) => onFiles(e.target.files)} />
-              <label htmlFor="files">
-                <span className="drop-title">Optional: logo, photographs or documents</span>
-                <span className="drop-sub">PNG, JPG, SVG, PDF or text · up to 6 files · {health?.maxFileMb || 10} MB each · kept only while the research runs</span>
-              </label>
-              {files.length > 0 && (
-                <ul className="files">
-                  {files.map((f, i) => (
-                    <li key={i}>
-                      <span>{f.name}</span>
-                      <button type="button" aria-label="Remove" onClick={() => setFiles(files.filter((_, j) => j !== i))}>×</button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-
-            {health?.accessCodeRequired && (
-              <div className="access">
-                <label htmlFor="code">Team access code</label>
-                <input id="code" type="password" value={accessCode} onChange={(e) => setAccessCode(e.target.value)} autoComplete="off" />
-              </div>
-            )}
-
-            {error && <div className="error">{error}</div>}
-            {health && health.ok && !health.aiConfigured && <div className="error">The server has no AI credentials configured (OPENAI_API_KEY). Research cannot run.</div>}
-
-            <button className="cta" type="submit" disabled={submitting || text.trim().length < 3}>
-              {submitting ? 'Starting…' : 'Generate UNTOLD'}
-            </button>
-            <p className="fine">
-              UNTOLD BRAIN researches publicly accessible information only. Results are preliminary research for the UNTOLD PEOPLE
-              team, not a verified biography. Nothing you submit is stored beyond the research session.
-            </p>
-          </form>
-        )}
-
-        {job && (
-          <section className="card progress">
-            <div className="progress-head">
-              <div>
-                <p className="eyebrow">{running ? 'Researching' : job.status === 'done' ? 'Edition ready' : job.status === 'needs_input' ? 'More information needed' : 'Paused'}</p>
-                <h2 className="prog-title">{job.result?.summary?.person || summarise(text)}</h2>
-              </div>
-              <div className="elapsed">{fmtTime((running ? now : job.updatedAt) - job.createdAt)}</div>
-            </div>
-
-            <ol className="stages">
-              {job.stages.map((s, i) => (
-                <li key={s.key} className={`stage ${s.state}`}>
-                  <span className="stage-n">{String(i + 1).padStart(2, '0')}</span>
-                  <div className="stage-body">
-                    <div className="stage-label">{STAGE_LABELS[i] || s.label}</div>
-                    {s.note && <div className="stage-note">{s.note}</div>}
-                    {s.state === 'running' && <div className="stage-note live">{liveMessage(job, s.key)}</div>}
-                  </div>
-                  <span className="stage-state" aria-label={s.state}>
-                    {s.state === 'done' ? '✓' : s.state === 'running' ? <span className="spinner" /> : s.state === 'failed' ? '!' : ''}
-                  </span>
-                </li>
-              ))}
-            </ol>
-
-            {running && !relay && <p className="fine">Deep research typically takes 6–12 minutes. Progress reflects real steps; nothing here is simulated. You can keep this page open on your phone.</p>}
-            {running && relay && <p className="fine">Deep research typically takes 6–12 minutes. Progress reflects real steps; nothing here is simulated. On this host your browser carries the research from step to step, so keep this tab open and your screen on until the edition is ready.</p>}
-
-            {job.status === 'failed' && (
-              <div className="panel fail">
-                <h3>Research paused at “{STAGE_LABELS[job.stages.findIndex((s) => s.key === job.error?.stage)] || job.error?.stage}”</h3>
-                <p>{job.error?.message}</p>
-                <div className="row">
-                  <button className="cta" onClick={retry}>Retry from this step</button>
-                  <button className="ghost" onClick={reset}>Edit the request</button>
-                </div>
-                {error && <div className="error">{error}</div>}
-              </div>
-            )}
-
-            {job.status === 'needs_input' && job.needsInput && (
-              <div className="panel need">
-                <h3>We stopped before researching the wrong person.</h3>
-                <p>{job.needsInput.reason} {job.needsInput.explanation}</p>
-                {job.needsInput.candidates?.length > 0 && (
-                  <>
-                    <h4>Possible matches</h4>
-                    <ul>{job.needsInput.candidates.map((c, i) => <li key={i}><b>{c.name}</b> — {c.description}</li>)}</ul>
-                  </>
-                )}
-                <h4>What would help</h4>
-                <ul>{job.needsInput.questions.map((q, i) => <li key={i}>{q}</li>)}</ul>
-                <label className="label" htmlFor="more">Add the missing details</label>
-                <textarea id="more" rows={6} value={text} onChange={(e) => setText(e.target.value)} />
-                {error && <div className="error">{error}</div>}
-                <div className="row">
-                  <button className="cta" onClick={() => { setJob(null); setTimeout(() => submit(), 0); }} disabled={submitting}>Generate UNTOLD again</button>
-                  <button className="ghost" onClick={reset}>Back</button>
-                </div>
-              </div>
-            )}
-
-            {job.status === 'done' && job.result && (
-              <div className="panel result" ref={resultRef}>
-                <p className="eyebrow">Your UNTOLD edition</p>
-                <h3 className="result-title">{job.result.summary.coverTitle}</h3>
-                <p className="result-sub">
-                  {job.result.summary.person}{job.result.summary.company ? ` · ${job.result.summary.company}` : ''}
-                </p>
-                <dl className="meta">
-                  <div><dt>Pages</dt><dd>{job.result.pages}</dd></div>
-                  <div><dt>Public sources</dt><dd>{job.result.summary.sources}</dd></div>
-                  <div><dt>Directions</dt><dd>{job.result.summary.sufficientEvidence ? 'A vs B' : 'Flagged for review'}</dd></div>
-                  <div><dt>Recommended</dt><dd>{job.result.summary.recommendation}</dd></div>
-                </dl>
-                {job.result.summary.sufficientEvidence && (
-                  <ul className="dirs">
-                    {job.result.summary.directions.map((d, i) => <li key={i}><span className="letter">{i === 0 ? 'A' : 'B'}</span>{d}</li>)}
-                  </ul>
-                )}
-                {!job.result.summary.sufficientEvidence && <p className="warn">The editorial council found the public record too thin for two confident directions. The PDF flags this for human review.</p>}
-                <p className="fine">{job.result.summary.portrait ? 'Cover uses a photograph with documented provenance.' : 'No verified photograph of the person was found in the public record, so the cover is typographic.'} {job.result.summary.logo ? 'The company logo was extracted from its website.' : ''}</p>
-                <div className="row">
-                  <a className="cta" href={job.result.downloadUrl} download={job.result.filename}>Download PDF</a>
-                  <button className="ghost" onClick={reset}>Start another</button>
-                </div>
-                <p className="fine">{relay ? 'The PDF exists only in this browser tab: download it before you leave. Nothing was stored on the server.' : 'This download link is private to this session and expires in about two hours.'}</p>
-              </div>
-            )}
-
-            {job.events?.length > 0 && (
-              <details className="log" open={running}>
-                <summary>Research log</summary>
-                <ul>
-                  {job.events.filter((e) => e.message || e.type === 'llm').slice(-14).map((e, i) => (
-                    <li key={i} className={e.type}>
-                      <time>{new Date(e.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time>
-                      <span>{e.message || `${e.name.replace(/_/g, ' ')}: ${e.searches ? `${e.searches} web searches, ` : ''}${e.citations || 0} citations · ${Math.round(e.ms / 1000)}s`}</span>
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            )}
-          </section>
-        )}
+        {!health && <p className="fine">Loading…</p>}
+        {health && health.ok === false && <div className="error">The server is not reachable.</div>}
+        {health?.ok && !health.passkeyConfigured && <div className="error">The server has no team passkey configured (UNTOLD_PASSKEY). Nothing can run until it is set.</div>}
+        {health?.ok && health.passkeyConfigured && !health.authenticated && <Login onDone={refresh} />}
+        {health?.ok && health.authenticated && route.name === 'home' && <Dashboard />}
+        {health?.ok && health.authenticated && route.name === 'new' && <NewResearch health={health} />}
+        {health?.ok && health.authenticated && route.name === 'run' && <RunDetail id={route.id} key={route.id} />}
+        {health?.ok && health.authenticated && !health.aiConfigured && <div className="error">The server has no AI credentials configured (OPENAI_API_KEY). Research cannot run.</div>}
       </main>
 
       <footer className="foot">
@@ -397,13 +114,290 @@ export default function App() {
   );
 }
 
-function summarise(text) {
-  const first = text.split(/\n|,/)[0]?.trim();
+// ---------------------------------------------------------------- login
+function Login({ onDone }) {
+  const [passkey, setPasskey] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function submit(e) {
+    e.preventDefault();
+    setBusy(true); setError('');
+    try { await postJson('/api/auth/login', { passkey }); onDone(); } catch (err) { setError(err.message); } finally { setBusy(false); }
+  }
+  return (
+    <>
+      <section className="hero">
+        <p className="eyebrow">Human storytelling research · Kochi</p>
+        <h1>Every founder has a story the world hasn’t read yet.</h1>
+        <p className="lede">UNTOLD BRAIN researches the public record, debates competing storytelling directions and composes editorial editions. Team access only.</p>
+      </section>
+      <form className="card form" onSubmit={submit}>
+        <label className="label" htmlFor="passkey">Team passkey</label>
+        <input id="passkey" className="input" type="password" value={passkey} onChange={(e) => setPasskey(e.target.value)} autoComplete="current-password" autoFocus />
+        {error && <div className="error">{error}</div>}
+        <button className="cta" type="submit" disabled={busy || !passkey}>{busy ? 'Checking…' : 'Enter'}</button>
+        <p className="fine">You stay signed in on this device for 30 days.</p>
+      </form>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- dashboard
+function StatusBadge({ run }) {
+  const map = { queued: 'Queued', running: run.currentStageLabel || 'Running', needs_input: 'Needs details', failed: 'Paused', done: 'Ready' };
+  return <span className={`badge ${run.status}`}>{map[run.status] || run.status}</span>;
+}
+
+function Dashboard() {
+  const [runs, setRuns] = useState(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let stop = false;
+    const load = () => api('/api/runs').then((d) => { if (!stop) { setRuns(d.runs); setError(''); } }).catch((e) => !stop && setError(e.message));
+    load();
+    const t = setInterval(load, 8000);
+    return () => { stop = true; clearInterval(t); };
+  }, []);
+  return (
+    <section className="dash">
+      <div className="dash-head">
+        <div>
+          <p className="eyebrow">Research history</p>
+          <h1 className="dash-title">Everyone we have explored</h1>
+        </div>
+        <button className="cta slim" onClick={() => navigate('/new')}>New research</button>
+      </div>
+      {error && <div className="error">{error}</div>}
+      {runs && runs.length === 0 && <div className="card empty"><p>No research yet. Start with a name and whatever you know about the person.</p><button className="cta slim" onClick={() => navigate('/new')}>New research</button></div>}
+      {runs && runs.length > 0 && (
+        <ul className="list">
+          {runs.map((r) => (
+            <li key={r.id} className={`list-row ${r.status}`} onClick={() => navigate(`/run/${r.id}`)}>
+              <div className="list-main">
+                <div className="list-name">{r.person || r.summary?.person || 'Identifying…'}</div>
+                <div className="list-sub">{[r.summary?.role, r.company].filter(Boolean).join(' · ') || '—'}</div>
+                {r.summary?.directions?.length > 0 && <div className="list-dirs">{r.summary.directions.join('  ·  ')}</div>}
+              </div>
+              <div className="list-side">
+                <StatusBadge run={r} />
+                <span className="tier">{TIER_NAME[r.tier]}</span>
+                <span className="when">{fmtDate(r.createdAt)}</span>
+                {r.hasPdf && <a className="pdf" href={`/api/runs/${r.id}/pdf`} onClick={(e) => e.stopPropagation()}>PDF</a>}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------- new research
+function NewResearch({ health }) {
+  const [text, setText] = useState(() => sessionStorage.getItem('untold-prefill') || '');
+  const [files, setFiles] = useState([]);
+  const [tier, setTier] = useState('snapshot');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { sessionStorage.removeItem('untold-prefill'); }, []);
+
+  function onFiles(list) { setFiles([...files, ...Array.from(list)].slice(0, 6)); }
+
+  async function submit(e) {
+    e.preventDefault();
+    if (text.trim().length < 3) { setError('Enter at least the person’s name.'); return; }
+    setBusy(true); setError('');
+    try {
+      const prepared = await Promise.all(files.map((f) => shrinkImage(f)));
+      const payload = { text: text.trim(), tier, files: await Promise.all(prepared.map(async (f) => ({ name: f.name, type: f.type, size: f.size, dataBase64: await fileToBase64(f) }))) };
+      const run = await postJson('/api/runs', payload);
+      navigate(`/run/${run.id}`);
+    } catch (err) { setError(err.message); setBusy(false); }
+  }
+
+  return (
+    <>
+      <section className="hero compact">
+        <p className="eyebrow">New research</p>
+        <h1>Who are we exploring?</h1>
+      </section>
+      <form className="card form" onSubmit={submit}>
+        <textarea id="who" value={text} onChange={(e) => setText(e.target.value)} placeholder={PLACEHOLDER} rows={8} maxLength={8000} />
+        <div className="hint">Name required. Add company, website, Instagram / Facebook / LinkedIn links, location and any notes. Default geography: Kochi &amp; Kerala.</div>
+
+        <div className="tiers" role="radiogroup" aria-label="Depth">
+          {TIERS.map((t) => (
+            <label key={t.key} className={`tier-card ${tier === t.key ? 'on' : ''}`}>
+              <input type="radio" name="tier" value={t.key} checked={tier === t.key} onChange={() => setTier(t.key)} />
+              <span className="tier-name">{t.name}</span>
+              <span className="tier-time">{t.time}</span>
+              <span className="tier-blurb">{t.blurb}</span>
+            </label>
+          ))}
+        </div>
+
+        <div className="drop" onDragOver={(e) => { e.preventDefault(); e.currentTarget.classList.add('over'); }} onDragLeave={(e) => e.currentTarget.classList.remove('over')} onDrop={(e) => { e.preventDefault(); e.currentTarget.classList.remove('over'); onFiles(e.dataTransfer.files); }}>
+          <input id="files" type="file" multiple accept="image/*,.pdf,.txt,.md" onChange={(e) => onFiles(e.target.files)} />
+          <label htmlFor="files">
+            <span className="drop-title">Optional: logo, photographs or documents</span>
+            <span className="drop-sub">PNG, JPG, SVG, PDF or text · up to 6 files · {health?.maxFileMb || 10} MB each · kept with this run only</span>
+          </label>
+          {files.length > 0 && (
+            <ul className="files">{files.map((f, i) => <li key={i}><span>{f.name}</span><button type="button" aria-label="Remove" onClick={() => setFiles(files.filter((_, j) => j !== i))}>×</button></li>)}</ul>
+          )}
+        </div>
+
+        {error && <div className="error">{error}</div>}
+        <button className="cta" type="submit" disabled={busy || text.trim().length < 3}>{busy ? 'Starting…' : 'Generate UNTOLD'}</button>
+        <p className="fine">Research runs on the server. You can close this page and come back; progress and results stay in the history.</p>
+      </form>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- run detail
+function RunDetail({ id }) {
+  const [run, setRun] = useState(null);
+  const [error, setError] = useState('');
+  const [now, setNow] = useState(Date.now());
+  const [busy, setBusy] = useState('');
+  const active = run && ['queued', 'running'].includes(run.status);
+
+  useEffect(() => {
+    let stop = false;
+    const load = () => api(`/api/runs/${id}`).then((d) => { if (!stop) { setRun(d); setError(''); } }).catch((e) => !stop && setError(e.message));
+    load();
+    const t = setInterval(load, active || !run ? 3000 : 15000);
+    return () => { stop = true; clearInterval(t); };
+  }, [id, active]);
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
+
+  async function act(name, fn) {
+    setBusy(name); setError('');
+    try { await fn(); } catch (e) { setError(e.message); } finally { setBusy(''); }
+  }
+  const retry = () => act('retry', async () => setRun(await postJson(`/api/runs/${id}/retry`, {})));
+  const deeper = (tier) => act(tier, async () => { const r = await postJson(`/api/runs/${id}/deeper`, { tier }); navigate(`/run/${r.id}`); });
+  const remove = () => { if (confirm('Delete this research and its PDF?')) act('delete', async () => { await api(`/api/runs/${id}`, { method: 'DELETE' }); navigate('/'); }); };
+  const addDetails = () => { sessionStorage.setItem('untold-prefill', run.inputText || ''); navigate('/new'); };
+
+  if (!run) return <section className="card progress">{error ? <div className="error">{error}</div> : <p className="fine">Loading…</p>}</section>;
+  const s = run.summary || {};
+  const title = run.person || s.person || firstLine(run.inputText);
+  const canDeepen = s.identityStatus === 'confident' && !active;
+  const stateLabel = active ? 'Researching' : run.status === 'done' ? (run.tier === 'snapshot' ? 'Snapshot ready' : 'Edition ready') : run.status === 'needs_input' ? 'More information needed' : 'Paused';
+
+  return (
+    <section className="card progress">
+      <div className="progress-head">
+        <div>
+          <p className="eyebrow">{stateLabel} · {TIER_NAME[run.tier]}</p>
+          <h2 className="prog-title">{title}</h2>
+          {(s.role || s.company) && <p className="result-sub">{[s.role, s.company, s.location].filter(Boolean).join(' · ')}</p>}
+        </div>
+        <div className="elapsed">{fmtTime((active ? now : run.updatedAt) - run.createdAt)}</div>
+      </div>
+
+      <ol className="stages">
+        {run.stages.map((st, i) => (
+          <li key={st.key} className={`stage ${st.state}`}>
+            <span className="stage-n">{String(i + 1).padStart(2, '0')}</span>
+            <div className="stage-body">
+              <div className="stage-label">{st.label}</div>
+              {st.note && <div className="stage-note">{st.note}</div>}
+              {st.state === 'running' && <div className="stage-note live">{liveMessage(run, st.key)}</div>}
+            </div>
+            <span className="stage-state" aria-label={st.state}>{st.state === 'done' ? '✓' : st.state === 'running' ? <span className="spinner" /> : st.state === 'failed' ? '!' : ''}</span>
+          </li>
+        ))}
+      </ol>
+
+      {active && <p className="fine">Runs on the server: you can close this page, lock your phone, and come back. {run.tier === 'snapshot' ? 'A snapshot takes about a minute.' : run.tier === 'brief' ? 'A brief takes 5–8 minutes.' : 'A full edition takes 12–16 minutes.'} Nothing here is simulated.</p>}
+      {error && <div className="error">{error}</div>}
+
+      {run.status === 'failed' && (
+        <div className="panel fail">
+          <h3>Research paused{run.error?.stage ? ` at “${run.stages.find((x) => x.key === run.error.stage)?.label || run.error.stage}”` : ''}</h3>
+          <p>{run.error?.message}</p>
+          <div className="row"><button className="cta" onClick={retry} disabled={busy === 'retry'}>Retry from this step</button><button className="ghost" onClick={addDetails}>Edit the request</button></div>
+        </div>
+      )}
+
+      {run.status === 'needs_input' && run.needsInput && (
+        <div className="panel need">
+          <h3>We stopped before researching the wrong person.</h3>
+          <p>{run.needsInput.reason} {run.needsInput.explanation}</p>
+          {run.needsInput.candidates?.length > 0 && (<><h4>Possible matches</h4><ul>{run.needsInput.candidates.map((c, i) => <li key={i}><b>{c.name}</b> — {c.description}</li>)}</ul></>)}
+          <h4>What would help</h4>
+          <ul>{run.needsInput.questions.map((q, i) => <li key={i}>{q}</li>)}</ul>
+          <div className="row"><button className="cta" onClick={addDetails}>Add details and run again</button></div>
+        </div>
+      )}
+
+      {run.status === 'done' && run.tier === 'snapshot' && (
+        <div className="panel result">
+          <p className="eyebrow">Snapshot · {Math.round((s.confidence || 0) * 100)}% identity confidence</p>
+          {s.headlineFacts?.length > 0 ? (
+            <ol className="facts">{s.headlineFacts.map((f, i) => <li key={i}>{f.statement} {f.source_url && <a href={f.source_url} target="_blank" rel="noreferrer noopener">source</a>}</li>)}</ol>
+          ) : <p className="fine">No sourced headline facts were returned for this snapshot.</p>}
+          {s.publicProfiles?.length > 0 && (<><h4>Public profiles</h4><ul className="links">{s.publicProfiles.map((p, i) => <li key={i}><a href={p.url} target="_blank" rel="noreferrer noopener">{p.platform}</a> <span className="fine">{p.note}</span></li>)}</ul></>)}
+          {s.keySources?.length > 0 && (<><h4>Key sources</h4><ul className="links">{s.keySources.map((p, i) => <li key={i}><a href={p.url} target="_blank" rel="noreferrer noopener">{p.title || p.url}</a></li>)}</ul></>)}
+        </div>
+      )}
+
+      {run.status === 'done' && run.tier !== 'snapshot' && run.result && (
+        <div className="panel result">
+          <p className="eyebrow">Your UNTOLD edition</p>
+          <h3 className="result-title">{s.coverTitle || run.result.summary?.coverTitle}</h3>
+          <dl className="meta">
+            <div><dt>Pages</dt><dd>{run.result.pages}</dd></div>
+            <div><dt>Public sources</dt><dd>{s.sources ?? '—'}</dd></div>
+            <div><dt>Directions</dt><dd>{s.sufficientEvidence ? 'A vs B' : 'Flagged'}</dd></div>
+            <div><dt>Recommended</dt><dd>{s.recommendation || '—'}</dd></div>
+          </dl>
+          {s.sufficientEvidence && <ul className="dirs">{s.directions.map((d, i) => <li key={i}><span className="letter">{i === 0 ? 'A' : 'B'}</span>{d}</li>)}</ul>}
+          {s.sufficientEvidence === false && <p className="warn">The editorial council found the public record too thin for two confident directions. The PDF flags this for human review.</p>}
+          <p className="fine">{s.portrait ? 'Cover uses a photograph with documented provenance.' : 'No verified photograph of the person was found in the public record, so the cover is typographic.'} {s.logo ? 'The company logo was extracted from its website.' : ''}</p>
+          {run.hasPdf && <div className="row"><a className="cta" href={`/api/runs/${id}/pdf`}>Download PDF</a></div>}
+        </div>
+      )}
+
+      {!active && (
+        <div className="panel actions">
+          <h4>Next</h4>
+          <div className="row">
+            {canDeepen && run.tier === 'snapshot' && <button className="cta" onClick={() => deeper('brief')} disabled={Boolean(busy)}>Go deeper: Brief (5–8 min)</button>}
+            {canDeepen && run.tier !== 'full' && <button className={run.tier === 'snapshot' ? 'ghost' : 'cta'} onClick={() => deeper('full')} disabled={Boolean(busy)}>Full edition (12–16 min)</button>}
+            <button className="ghost" onClick={() => navigate('/new')}>New research</button>
+            <button className="ghost danger" onClick={remove} disabled={busy === 'delete'}>Delete</button>
+          </div>
+        </div>
+      )}
+
+      {run.events?.length > 0 && (
+        <details className="log" open={active}>
+          <summary>Research log</summary>
+          <ul>
+            {run.events.filter((e) => e.message || e.type === 'llm').slice(-16).map((e, i) => (
+              <li key={i} className={e.type}>
+                <time>{new Date(e.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time>
+                <span>{e.message || `${e.name.replace(/_/g, ' ')}: ${e.searches ? `${e.searches} web searches, ` : ''}${e.citations || 0} citations · ${Math.round(e.ms / 1000)}s`}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </section>
+  );
+}
+
+function firstLine(text) {
+  const first = (text || '').split(/\n|,/)[0]?.trim();
   return first && first.length < 60 ? first : 'Research in progress';
 }
 
-function liveMessage(job, key) {
-  const last = [...job.events].reverse().find((e) => e.message);
+function liveMessage(run, key) {
+  const last = [...(run.events || [])].reverse().find((e) => e.message);
   const defaults = {
     identity: 'Matching the request to one real person…',
     research: 'Searching public sources and reading what they say…',

@@ -1,4 +1,4 @@
-# UNTOLD BRAIN v0.1
+# UNTOLD BRAIN v0.2
 
 Internal AI-powered human storytelling research tool for **UNTOLD PEOPLE**, Kochi, Kerala, India.
 
@@ -6,7 +6,10 @@ Give it a person's name and whatever you know (company, website, public profile 
 It researches the public record, analyses the person's business and regional context, debates two competing storytelling
 directions and produces one premium editorial PDF (8–9 pages, A4) for immediate download.
 
-One screen. No accounts, no database, no dashboard.
+v0.2 adds what a team needs day to day: a shared **passkey**, a **history dashboard** of everyone researched, runs that
+continue **in the background** (close the tab, lock the phone), and three depths: **Snapshot** (about a minute: who this
+is, with sourced facts), **Brief** (5–8 minutes) and **Full edition** (12–16 minutes). "Go deeper" upgrades a snapshot
+or brief without repeating the identity work.
 
 ## How it works
 
@@ -26,21 +29,20 @@ server/   Node/Express server-side function
   src/pdf/render.js        HTML → PDF with headless Chromium (Playwright), bundled fonts, auto-fit
   src/pipeline.js          Orchestrates the seven stages; each stage is retryable with preserved input
   src/jobs.js              In-memory job store with TTL purge (no persistence) — server mode
-  src/relay.js             Relay mode: one stage per request, the browser carries the state (Vercel)
+  src/runs.js              Run manager: background steps, chaining, watchdog, history views
+  src/store.js             Supabase store (runs table + PDF bucket); in-memory fallback for development
+  src/auth.js              Shared-passkey sessions (signed HttpOnly cookie) and internal call tokens
   src/app.js               HTTP API + rate limiting + static PWA
   src/index.js             Long-lived server entry (local, Docker, Netlify Server)
   bin/run-cli.js           Internal test harness: runs the whole pipeline from the command line
-api/index.mjs              Vercel Functions entry (relay mode)
+api/index.mjs              Vercel Functions entry (waitUntil keeps background steps alive)
 ```
 
-Two execution modes share the same stages (`GET /api/health` reports which one is active):
-
-- **server** (default): `POST /api/jobs` starts a background job; the browser polls it. For hosts that keep a Node
-  process alive for the 6–12 minutes a run takes (Docker, a VM, Netlify Server).
-- **relay** (automatic on Vercel, or `UNTOLD_MODE=relay`): a request may only last a few minutes and no memory is shared
-  between requests, so each of the seven stages runs in its own request. The server streams progress, returns the updated
-  research state, and the browser sends it back for the next stage. The PDF comes back inside the last response and is
-  downloaded from the browser's memory. Nothing is stored on the server, not even temporarily.
+`server/src/runs.js` processes a run stage by stage in the background. Each step claims the run in the store, runs one
+stage, saves, and schedules the next step: in-process on a long-lived server (`UNTOLD_CHAIN=inline`), or through an
+internal HTTP call back into the app on Vercel (`http`), where one invocation may only last a few minutes. Long OpenAI
+calls run in the Responses API's background mode and are suspended/resumed across steps. A watchdog, triggered when the
+dashboard polls, restarts anything that stalls. State lives in Supabase (`runs` table + `untold-pdfs` bucket).
 
 Each role is a separate module with its own prompt and strict JSON schema so it can later become an independent agent.
 
@@ -54,18 +56,23 @@ with the same title) and a vision check confirms a single-person portrait. Other
 
 ## API
 
+All `/api/runs*` routes need a session cookie (from `POST /api/auth/login` with the team passkey) or the header
+`x-untold-access: <passkey>`.
+
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/api/health` | Server status, model, whether an access code is required |
-| `POST` | `/api/jobs` | multipart: `text` (required), `files[]` (optional). Returns a job (202). Rate-limited. |
-| `GET` | `/api/jobs/:id` | Stage-by-stage progress, events, errors, `needsInput`, result |
-| `POST` | `/api/jobs/:id/retry` | Resume a failed job from the failed stage with the preserved input |
-| `GET` | `/api/jobs/:id/pdf?t=<token>` | Download. Needs the 128-bit job id **and** a separate 192-bit token. |
-| `POST` | `/api/relay/start` | Relay mode. multipart as above; returns `{ view, state }` without running anything. |
-| `POST` | `/api/relay/step` | Relay mode. JSON `{ state }`; runs the next stage and streams NDJSON progress lines, ending with `{ type: "done", view, state }`. The final step carries the PDF as base64. A failed stage is retried by posting the same state again. |
+| `GET` | `/api/health` | Status, store/chain mode, whether a passkey is configured and the caller is signed in |
+| `POST` | `/api/auth/login` · `/logout` · `GET /me` | Passkey session (HttpOnly cookie, 30 days) |
+| `GET` | `/api/runs` | History (newest first); also triggers the watchdog |
+| `POST` | `/api/runs` | JSON `{ text, tier: snapshot|brief|full, files: [{ name, type, size, dataBase64 }] }` → 202 run |
+| `GET` | `/api/runs/:id` | Stages, events, needsInput, result, summary |
+| `POST` | `/api/runs/:id/retry` | Resume a failed run from the failed stage |
+| `POST` | `/api/runs/:id/deeper` | JSON `{ tier }`: new brief/full run seeded with this run's identity and input |
+| `DELETE` | `/api/runs/:id` | Delete the run and its PDF |
+| `GET` | `/api/runs/:id/pdf` | Download the edition |
+| `POST` | `/api/runs/:id/advance` | Internal (HMAC header): process one step |
 
-Server mode: jobs, uploads and PDFs are kept in memory / a temp directory and purged after `UNTOLD_JOB_TTL_MINUTES`
-(default 120). Relay mode: nothing is kept between requests. Nothing is written to a database. Submitted text is never logged.
+Submitted text is never logged. Uploaded files stay attached to their run only.
 
 ## Run locally
 
@@ -89,27 +96,18 @@ cd server && OPENAI_API_KEY=... UNTOLD_DEBUG=1 node bin/run-cli.js "Jose Dominic
 
 ## Deploy
 
-### Vercel via GitHub (configured)
+### Vercel via GitHub (configured, live at https://untold-brain.vercel.app)
 
-The repo carries `vercel.json` and `api/index.mjs`. On Vercel the app runs in **relay mode** (see above) because a
-function invocation is capped at 300 s on Hobby / 800 s on Pro, request bodies at 4.5 MB, and nothing survives between
-invocations. The PWA is served by Vercel's CDN from `web/dist`; every `/api/*` request goes to the function.
+1. Vercel dashboard → **Add New → Project → Import Git Repository** → `cyra-cyrix/UNTOLD`. Framework *Other*; build
+   command, output directory and function settings come from `vercel.json`.
+2. **Environment variables**: `OPENAI_API_KEY`, `UNTOLD_PASSKEY` (the team passkey), `SUPABASE_URL` and
+   `SUPABASE_SERVICE_KEY` (Supabase → Project Settings → API keys → secret key). Redeploy after changing them.
+3. **Fluid compute** must be on (Settings → Functions; default for new projects). On a Pro plan raise `maxDuration` in
+   `vercel.json` to 800 and `UNTOLD_STAGE_BUDGET_SECONDS` to 780 for fewer step hand-overs.
+4. Supabase schema: `supabase/migrations/20261214_untold_runs.sql` (already applied to the `untold-brain` project).
 
-1. Vercel dashboard → **Add New → Project → Import Git Repository** → choose `cyra-cyrix/UNTOLD` (install the Vercel
-   GitHub app for the account if asked). Leave the framework as *Other*; build command, output directory and function
-   settings come from `vercel.json`. Set the production branch to `claude/untold-brain-mvp-db56i1` (Settings → Git) or
-   merge to `main` first.
-2. **Environment variables**: `OPENAI_API_KEY` (required) and `UNTOLD_ACCESS_CODE` (recommended for an internal tool).
-   Redeploy after changing them.
-3. **Fluid compute** must be on (Settings → Functions; it is the default for new projects). It allows streaming
-   responses and the 300 s duration. On a Pro plan raise `maxDuration` in `vercel.json` to 800 for more headroom: the
-   research and analysis stages take 2–4 minutes each with 15–25 web searches.
-4. Each push to the production branch deploys automatically; other branches get preview URLs.
-
-Trade-offs in relay mode: the browser tab must stay open for the whole run (the browser carries the state), uploads are
-limited to about 3 MB in total (photographs are downscaled in the browser first), per-IP rate limiting is per function
-instance, so the access code is the real gate, and there is no download link to share: the PDF lives in the tab until
-downloaded. PDF rendering uses the Lambda-style Chromium build (`@sparticuz/chromium`) inside the function.
+Limits on this host: uploads about 3 MB per run (photographs are downscaled in the browser first), and the function has
+no scheduler, so a stalled run is restarted the next time someone opens the dashboard.
 
 ### Netlify (configured)
 
@@ -118,7 +116,7 @@ Access) with the PWA served from `web/dist`. PDF rendering uses a Lambda-style C
 no system Chromium is present. Jobs are kept in memory on the single instance; the instance stays alive while a job runs
 (`waitUntil`) and stops after five idle minutes.
 
-1. In the Netlify project, set `OPENAI_API_KEY` (scope: Functions/Runtime) and optionally `UNTOLD_ACCESS_CODE`.
+1. In the Netlify project, set `UNTOLD_PASSKEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `UNTOLD_CHAIN=inline` and, unless the AI Gateway supplies it, `OPENAI_API_KEY` (scope: Functions/Runtime).
    Variables are fixed per deploy, so redeploy after changing them.
 2. Connect the GitHub repo for push-to-deploy: Netlify project → **Project configuration → Build & deploy → Continuous
    deployment → Link repository**, choose `cyra-cyrix/UNTOLD`, production branch `claude/untold-brain-mvp-db56i1` (or
@@ -131,7 +129,7 @@ no system Chromium is present. Jobs are kept in memory on the single instance; t
 
 The simplest deployment is the included `Dockerfile` (Playwright base image with Chromium). Any host that runs a
 container works (Fly.io, Render, Railway, Cloud Run with a 15-minute request timeout, a VM). Set `OPENAI_API_KEY` and,
-for an internal team, `UNTOLD_ACCESS_CODE` as secrets. The server never exposes credentials to the browser.
+`UNTOLD_PASSKEY`, `SUPABASE_URL` and `SUPABASE_SERVICE_KEY` as secrets. The server never exposes credentials to the browser.
 
 Why a Node server rather than a Supabase Edge Function: a full research run takes 6–12 minutes and the PDF is rendered
 with headless Chromium, which Edge Functions (Deno, short wall-clock limits) cannot run. The code is organised so that
@@ -139,19 +137,19 @@ each stage can be moved behind its own function later.
 
 ## Configuration
 
-See `.env.example`. Notable: `UNTOLD_MODE` (`server` | `relay`), `UNTOLD_STAGE_BUDGET_SECONDS` (relay: LLM timeout per
-stage), `UNTOLD_MODEL` / `UNTOLD_FAST_MODEL`, `UNTOLD_ACCESS_CODE`, `UNTOLD_RATE_PER_IP_PER_HOUR`, `UNTOLD_MAX_CONCURRENT_JOBS`,
-`UNTOLD_JOB_TTL_MINUTES`, `UNTOLD_UPLOAD_MAX_MB`, `UNTOLD_REQUEST_MAX_MB`, `CHROMIUM_PATH`.
+See `.env.example`. Required in production: `OPENAI_API_KEY`, `UNTOLD_PASSKEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`.
+Notable: `UNTOLD_CHAIN` (`inline` | `http`), `UNTOLD_STAGE_BUDGET_SECONDS`, `UNTOLD_MAX_CONCURRENT_JOBS`,
+`UNTOLD_MODEL` / `UNTOLD_FAST_MODEL`, `UNTOLD_UPLOAD_MAX_MB`, `UNTOLD_REQUEST_MAX_MB`, `CHROMIUM_PATH`.
 
-## Scope of v0.1
+## Scope
 
-Built: the one-screen PWA, the seven-stage research pipeline with five specialist roles, brand and photograph extraction
-with provenance rules, the 9-page editorial PDF, retry without losing input, rate limiting, unguessable download links,
-temporary-only data handling.
+v0.1: the one-screen flow, the seven-stage pipeline with five specialist roles, brand and photograph extraction with
+provenance rules, the 9-page editorial PDF, retry without losing input.
+v0.2: passkey sign-in, persistent history, background processing with suspend/resume, tiers and "go deeper".
 
-Not built on purpose: registration, authentication, CRM, dashboards, subscriptions, persistent storage.
+Not built: user accounts, CRM, subscriptions.
 
-## Verified in testing (v0.1)
+## Verified in testing
 
 Internal test runs on 9–10 December 2026 with real research (no placeholders):
 
@@ -159,7 +157,8 @@ Internal test runs on 9–10 December 2026 with real research (no placeholders):
 - **Research quality / citations**: 31–32 findings per subject from 18–23 public sources (official sites, interviews, awards pages, registries), 16–26 web searches, every finding classified and source-referenced; namesakes explicitly excluded.
 - **Narrative differentiation**: two directions with different audiences and value propositions, plus a recorded critical review and provisional recommendation.
 - **Brand extraction**: logo, eight brand colours and site fonts extracted from cghearth.com and turned into the palette; graceful typographic fallback when a website is unreachable.
-- **Relay mode (Vercel architecture), 10 December 2026**: full browser run on a 390 px viewport with one request per stage: 7 stages, PDF downloaded from the browser's memory, no console errors (Jose Dominic: 708 s, 1.5 MB PDF). A second run with a deliberately short 100 s step budget: the research stage alone spanned six requests via OpenAI background mode, resumed each time, and the run finished in 946 s over 18 requests (Kochouseph Chittilappilly, 0.9 MB PDF). The ambiguous "Thomas, Kochi" request stopped after one relay step with candidates and questions. Not yet verified: the actual Vercel deployment (no Vercel access from the build session); the configuration follows Vercel's documented limits.
+- **Vercel step chain, 10 December 2026** (v0.1 relay design, since replaced by the background chain that reuses the same suspend/resume mechanism): full browser run on a 390 px viewport with one request per stage: 7 stages, PDF downloaded from the browser's memory, no console errors (Jose Dominic: 708 s, 1.5 MB PDF). A second run with a deliberately short 100 s step budget: the research stage alone spanned six requests via OpenAI background mode, resumed each time, and the run finished in 946 s over 18 requests (Kochouseph Chittilappilly, 0.9 MB PDF). The ambiguous "Thomas, Kochi" request stopped after one relay step with candidates and questions. On the live Vercel deployment the same subject completed all 7 stages in 846 s, with the research stage resuming across two invocations.
+- **v0.2 dashboard, 14 December 2026** (local server, HTTP step chain with a 100 s budget, in-memory store): wrong passkey rejected, sign-in, snapshot of Jose Dominic ready in 27 s with six sourced facts, navigation away and page reload mid-run, "Go deeper: Brief" producing the edition in 448 s across 11 chained steps (two per stage where the budget ran out), PDF download through the session cookie, history listing both runs. Not verified from the build session: the Supabase store itself (no key available here); the first production run after deployment confirms it.
 - **Photograph selection**: a Wikipedia lead image with an exact title match was accepted as the cover portrait after a vision check; pages without a name-tied image yielded no portrait (typographic cover) rather than a guess.
 - **PDF formatting**: 9 A4 pages, bundled fonts, auto-fit, no overflow.
 - **Download**: end-to-end in a headless browser on a 390px mobile viewport: input → seven live stages → "Edition ready" → PDF downloaded (valid `%PDF`), no console errors. A full run took 10–17 minutes.

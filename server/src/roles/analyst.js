@@ -19,7 +19,7 @@ const schema = obj({
 
 export async function analyseBusiness(ctx, onEvent) {
   const instructions = `You are ROLE 2 — BUSINESS AND REGIONAL ANALYST at UNTOLD BRAIN (UNTOLD PEOPLE, Kochi, Kerala, India).
-Investigate the relationship between this person’s work and their industry and region. Use web search (5–10 searches). When relevant, explore: the Kochi business ecosystem, Kerala’s industrial and trade history, manufacturing/service clusters, entrepreneurship culture, regional trade, business institutions (chambers, associations, government bodies), community contributions and how the industry has evolved.
+Investigate the relationship between this person’s work and their industry and region. Use web search (${ctx.depth === 'brief' ? 'at most 3 searches' : '5–10 searches'}). When relevant, explore: the Kochi business ecosystem, Kerala’s industrial and trade history, manufacturing/service clusters, entrepreneurship culture, regional trade, business institutions (chambers, associations, government bodies), community contributions and how the industry has evolved.
 Identify meaningful context WITHOUT manufacturing connections: a connection is only stated as fact when a source ties this person or company to it; otherwise label it INTERPRETATION and say it is context, not biography.
 ${INTEGRITY_RULES}`;
 
@@ -33,7 +33,7 @@ ${INTEGRITY_RULES}`;
     input,
     webSearch: true,
     model: config.model,
-    reasoning: 'medium',
+    reasoning: ctx.depth === 'brief' ? 'low' : 'medium',
     onEvent,
   });
   const known = new Set((data.sources || []).map((s) => s.url));

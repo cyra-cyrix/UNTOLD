@@ -99,14 +99,14 @@ const stageRunners = {
       await fs.writeFile(path.join(dir, 'ctx.json'), JSON.stringify(rest, null, 2));
     }
     const { pages, bytes } = await renderPdf(html, pdfPath);
-    // Relay mode (Vercel): nothing is kept on the server; the PDF travels back to the browser in the response.
+    // Chained runs keep nothing on the local disk: the PDF travels in the state until the run manager stores it.
     let pdfBase64 = null;
-    if (job.relay) {
+    if (job.chained || job.relay) {
       pdfBase64 = (await fs.readFile(pdfPath)).toString('base64');
       await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
     }
     job.result = {
-      pdfPath: job.relay ? null : pdfPath,
+      pdfPath: job.chained || job.relay ? null : pdfPath,
       pdfBase64,
       filename,
       pages,
@@ -130,7 +130,8 @@ const stageRunners = {
 
 /** The first stage that still has to run, or null when every stage is done. */
 export function nextStage(job) {
-  return STAGES.find(({ key }) => job.stages[key].state !== 'done')?.key || null;
+  const order = job.stageOrder || STAGES.map((s) => s.key);
+  return order.find((key) => job.stages[key] && job.stages[key].state !== 'done') || null;
 }
 
 /**
@@ -142,7 +143,7 @@ export async function runStage(job, key, onEvent) {
   const s = job.stages[key];
   try {
     let cont;
-    if (job.relay && config.stageBudgetMs) {
+    if ((job.chained || job.relay) && config.stageBudgetMs) {
       // Relay hosts: LLM calls run in OpenAI background mode and may be suspended/resumed across requests.
       s.llm = s.llm && typeof s.llm === 'object' ? s.llm : { pending: {}, completed: {} };
       s.llm.pending ||= {}; s.llm.completed ||= {}; s.llm.startedAt ||= {};
@@ -196,7 +197,7 @@ export async function runPipeline(job) {
 
 /** Retry resets the failed stage to pending and resumes with the preserved input/context. */
 export function prepareRetry(job) {
-  for (const { key } of STAGES) if (job.stages[key].state === 'failed') job.stages[key] = { state: 'pending', startedAt: null, endedAt: null, note: '' };
+  for (const key of Object.keys(job.stages)) if (job.stages[key].state === 'failed') job.stages[key] = { state: 'pending', startedAt: null, endedAt: null, note: '' };
 }
 
 export function sanitiseError(err) {

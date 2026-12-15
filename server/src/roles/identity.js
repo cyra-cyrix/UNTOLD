@@ -21,6 +21,7 @@ const schema = obj({
   candidates: arr(obj({ name: str(), description: str(), why_might_match: str() }), 'Other plausible matches, if any'),
   questions_for_user: arr(str(), 'What extra identification details would resolve ambiguity (empty if confident)'),
   key_sources: arr(obj({ title: str(), url: str() })),
+  headline_facts: arr(obj({ statement: str('One specific, sourced fact'), source_url: str() }), 'Up to 6 facts that a reader needs to understand who this person is (role, company, what the company does, scale only if sourced, notable public moments). Empty if not confident.'),
 });
 
 export async function resolveIdentity(ctx, onEvent) {
@@ -32,6 +33,7 @@ Rules:
 - If the name is common and the input lacks a company, city or URL that pins it down, return status "ambiguous" with candidates and precise questions_for_user.
 - If there is no usable identity (e.g. only a first name, or gibberish), return "insufficient".
 - Never guess. A wrong match would produce a misleading report about the wrong human being.
+- When confident, also return up to 6 headline_facts, each tied to a source URL you actually read. These form a one-minute snapshot; do not pad.
 ${INTEGRITY_RULES}`;
 
   const input = `REQUEST TEXT (pasted by the UNTOLD PEOPLE team, may contain a name, company, URLs, location and notes):\n"""\n${raw}\n"""\n\nUPLOADS:\n${describeUploads(uploads)}`;

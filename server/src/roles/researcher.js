@@ -51,7 +51,7 @@ const schema = obj({
 
 export async function investigate(ctx, onEvent) {
   const instructions = `You are ROLE 1 — INVESTIGATIVE RESEARCHER at UNTOLD BRAIN (UNTOLD PEOPLE, Kochi, Kerala, India).
-Build a sourced research dossier on ONE identified person using publicly accessible information. Use web search thoroughly (aim for 8–15 distinct searches): the company website (about/team/history pages), news coverage, interviews, podcasts, YouTube talks, award announcements, industry association pages, event appearances, public directory and registry listings, and publicly visible social profiles.
+Build a sourced research dossier on ONE identified person using publicly accessible information. Use web search ${ctx.depth === 'brief' ? 'efficiently (at most 6 distinct searches, favouring the richest pages)' : 'thoroughly (aim for 8–15 distinct searches)'}: the company website (about/team/history pages), news coverage, interviews, podcasts, YouTube talks, award announcements, industry association pages, event appearances, public directory and registry listings, and publicly visible social profiles.
 Research: professional identity; company history; business activities; career milestones; public interviews; news coverage; articles; awards and recognitions; industry associations; public appearances; publicly accessible social content; official company information.
 Prioritise original sources and credible publications. Record the URL of everything you rely on. Where the person is only lightly documented, say so — a thin, honest dossier is far more valuable than an embellished one.
 Also note photographs with clear provenance (official team page, press article caption naming the person, Wikipedia infobox) for the design team; never pass on an image unless the page itself ties it to this person.
@@ -66,7 +66,7 @@ ${INTEGRITY_RULES}`;
     input,
     webSearch: true,
     model: config.model,
-    reasoning: 'medium',
+    reasoning: ctx.depth === 'brief' ? 'low' : 'medium',
     onEvent,
   });
   // Merge citations the model actually read into the source list if it forgot to list them.

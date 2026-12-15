@@ -33,6 +33,6 @@ ${INTEGRITY_RULES}`;
   const a = ctx.analysis;
   const input = `TARGET PERSON:\n${identityBrief(ctx.identity)}\n\nDOSSIER SUMMARY:\n${r.summary}\n\nPROFESSIONAL IDENTITY:\n${r.professional_identity}\n\nCOMPANY BACKGROUND:\n${r.company_background}\n\nFINDINGS:\n${r.findings.map((f) => `- [${f.classification}] (${f.category}${f.date ? ', ' + f.date : ''}) ${f.statement} ${f.source_urls.slice(0, 2).join(' ')}`).join('\n')}\n\nTIMELINE:\n${r.timeline.map((t) => `- ${t.when}: ${t.event} [${t.classification}]`).join('\n')}\n\nDIGITAL PRESENCE:\n${r.digital_presence.map((d) => `- ${d.platform}: ${d.observation} [${d.classification}] ${d.url}`).join('\n')}\n\nMEDIA COVERAGE:\n${r.media_coverage.map((m) => `- ${m.title} (${m.publisher}, ${m.date}): ${m.gist} ${m.url}`).join('\n')}\n\nGAPS NOTED BY RESEARCHER:\n${r.gaps.map((g) => `- ${g}`).join('\n')}\n\nINDUSTRY CONTEXT:\n${a.industry_context}\n\nREGIONAL CONTEXT:\n${a.regional_context}\n\nCONNECTIONS:\n${a.connections.map((c) => `- [${c.classification}] ${c.theme}: ${c.statement} — ${c.relevance}`).join('\n')}\n\nANALYST CAUTION: ${a.caution}`;
 
-  const { data } = await askJSON({ name: 'story_detective', schema, instructions, input, model: config.model, reasoning: 'medium', onEvent });
+  const { data } = await askJSON({ name: 'story_detective', schema, instructions, input, model: config.model, reasoning: ctx.depth === 'brief' ? 'low' : 'medium', onEvent });
   return data;
 }
